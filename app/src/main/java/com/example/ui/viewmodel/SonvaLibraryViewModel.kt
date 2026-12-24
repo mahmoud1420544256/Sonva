@@ -8,7 +8,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.aura.AuraRepository
 import com.example.data.backup.BackupRestoreScope
 import com.example.data.backup.ParsedUnifiedBackup
+import com.example.data.backup.SonvaBackupSection
 import com.example.data.backup.SonvaUnifiedBackup
+import com.example.data.backup.UnifiedBackupFormat
 import com.example.data.backup.UnifiedBackupRestoreOutcome
 import com.example.data.lyrics.LyricsRepository
 import com.example.data.media.AudioScanResult
@@ -837,11 +839,16 @@ class SonvaLibraryViewModel(application: Application) : AndroidViewModel(applica
   suspend fun restoreUnifiedBackup(
     parsed: ParsedUnifiedBackup,
     scope: BackupRestoreScope,
+    selectedSections: Set<SonvaBackupSection> = emptySet(),
   ): UnifiedBackupRestoreOutcome {
     val auraRepo = AuraRepository.getInstance(ctx)
     val pegelRepo = MediaEngineHolder.ensurePegelRepository(ctx)
     var generalRollback: UserPreferencesRepository.GeneralRollbackSnapshot? = null
-    return SonvaUnifiedBackup.performUnifiedRestore(
+    val isFullRestore = scope == BackupRestoreScope.FULL_APP
+    val replacePlaylists = isFullRestore || SonvaBackupSection.PLAYLISTS in selectedSections
+    val replaceLyrics = (isFullRestore && parsed.format == UnifiedBackupFormat.UNIFIED_V2) ||
+      SonvaBackupSection.VERSE in selectedSections
+    val outcome = SonvaUnifiedBackup.performUnifiedRestore(
       scope = scope,
       parsed = parsed,
       snapshotGeneral = {
@@ -851,8 +858,8 @@ class SonvaLibraryViewModel(application: Application) : AndroidViewModel(applica
         prefs.applyGeneralBackupSection(
           rawSection = data,
           rollbackTarget = generalRollback,
-          replacePlaylists = true,
-          replaceLyrics = parsed.format == com.example.data.backup.UnifiedBackupFormat.UNIFIED_V2,
+          replacePlaylists = replacePlaylists,
+          replaceLyrics = replaceLyrics,
         )
       },
       rollbackGeneral = { snap ->
@@ -876,7 +883,24 @@ class SonvaLibraryViewModel(application: Application) : AndroidViewModel(applica
       rollbackResonance = { snap ->
         pegelRepo.restoreRollbackSnapshot(snap)
       },
+      selectedSections = selectedSections,
+      applyEqualizerOnly = { data ->
+        pegelRepo.importEqualizerOnly(data)
+      },
+      applyAudioOnly = { data ->
+        pegelRepo.importAudioOnly(data)
+      },
     )
+    if (outcome.success &&
+      outcome.restoredSections.any {
+        it == SonvaUnifiedBackup.SECTION_RESONANCE ||
+          it == SonvaBackupSection.EQUALIZER.key ||
+          it == SonvaBackupSection.AUDIO.key
+      }
+    ) {
+      MediaEngineHolder.syncFromRepositorySnapshot(pegelRepo.store.readSnapshot())
+    }
+    return outcome
   }
 
   fun findTrackById(trackId: String): AudioTrack? {

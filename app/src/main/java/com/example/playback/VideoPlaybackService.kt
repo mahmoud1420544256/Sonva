@@ -33,6 +33,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -52,6 +53,8 @@ class VideoPlaybackService : MediaSessionService() {
 
   @Volatile
   private var currentLanguage: AppLanguage = AppLanguage.EN
+  @Volatile
+  private var currentAccentColorArgb: Long = 0xFFFF9D2EL
   private var hasPostedStandbyNotification = false
 
   override fun onCreate() {
@@ -60,8 +63,9 @@ class VideoPlaybackService : MediaSessionService() {
     createChannel()
 
     val notificationProvider = SonvaVideoMediaNotificationProvider(
-      context = this,
+      appContext = this,
       languageProvider = { currentLanguage },
+      accentColorProvider = { currentAccentColorArgb },
     ).apply {
       setSmallIcon(R.drawable.ic_notification)
     }
@@ -84,6 +88,25 @@ class VideoPlaybackService : MediaSessionService() {
             currentLanguage = lang
             createChannel()
             refreshNotificationForLanguageChange()
+          }
+        }
+    }
+
+    serviceScope.launch {
+      UserPreferencesRepository.getInstance(this@VideoPlaybackService)
+        .backgroundSettingsFlow
+        .map { it.accentColorArgb }
+        .distinctUntilChanged()
+        .collect { accent ->
+          if (accent != currentAccentColorArgb) {
+            currentAccentColorArgb = accent
+            if (SonvaMediaNotificationCardBuilder.shouldUseCustomCard()) {
+              mediaSession?.let { session ->
+                if (!VideoPlaybackEngine.isCurrentSessionHiddenVault()) {
+                  onUpdateNotification(session, session.player.playWhenReady)
+                }
+              }
+            }
           }
         }
     }
@@ -276,73 +299,116 @@ class VideoPlaybackService : MediaSessionService() {
   }
 
   private class SonvaVideoMediaNotificationProvider(
-    context: Context,
+    private val appContext: Context,
     private val languageProvider: () -> AppLanguage,
-  ) : DefaultMediaNotificationProvider(
-    context,
-    NotificationIdProvider { NOTIFICATION_ID },
-    CHANNEL_ID,
-    R.string.notification_channel_video,
-  ) {
+    private val accentColorProvider: () -> Long,
+  ) : MediaNotification.Provider {
 
-    override fun getMediaButtons(
-      session: MediaSession,
-      playerCommands: Player.Commands,
-      customLayout: ImmutableList<CommandButton>,
-      showPauseButton: Boolean,
-    ): ImmutableList<CommandButton> {
-      val baseButtons = super.getMediaButtons(session, playerCommands, customLayout, showPauseButton)
-      val strings = stringsFor(languageProvider())
-      val localized = ImmutableList.builder<CommandButton>()
-      for (button in baseButtons) {
-        if (button.sessionCommand != null) {
-          localized.add(button)
-          continue
+    private val delegate = object : DefaultMediaNotificationProvider(
+      appContext,
+      NotificationIdProvider { NOTIFICATION_ID },
+      CHANNEL_ID,
+      R.string.notification_channel_video,
+    ) {
+      override fun getMediaButtons(
+        session: MediaSession,
+        playerCommands: Player.Commands,
+        customLayout: ImmutableList<CommandButton>,
+        showPauseButton: Boolean,
+      ): ImmutableList<CommandButton> {
+        val baseButtons = super.getMediaButtons(session, playerCommands, customLayout, showPauseButton)
+        val strings = stringsFor(languageProvider())
+        val localized = ImmutableList.builder<CommandButton>()
+        for (button in baseButtons) {
+          if (button.sessionCommand != null) {
+            localized.add(button)
+            continue
+          }
+          val localizedName = when (button.playerCommand) {
+            Player.COMMAND_PLAY_PAUSE ->
+              if (showPauseButton) strings.notifActionPause else strings.notifActionPlay
+            Player.COMMAND_SEEK_TO_PREVIOUS,
+            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> strings.notifActionPrevious
+            Player.COMMAND_SEEK_TO_NEXT,
+            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> strings.notifActionNext
+            else -> button.displayName
+          }
+          val builder = CommandButton.Builder(button.icon)
+            .setPlayerCommand(button.playerCommand)
+            .setDisplayName(localizedName)
+            .setEnabled(button.isEnabled)
+            .setExtras(button.extras)
+          val slotArr = button.slots.toArray()
+          if (slotArr.isNotEmpty()) {
+            builder.setSlots(*slotArr)
+          }
+          localized.add(builder.build())
         }
-        val localizedName = when (button.playerCommand) {
-          Player.COMMAND_PLAY_PAUSE ->
-            if (showPauseButton) strings.notifActionPause else strings.notifActionPlay
-          Player.COMMAND_SEEK_TO_PREVIOUS,
-          Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> strings.notifActionPrevious
-          Player.COMMAND_SEEK_TO_NEXT,
-          Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> strings.notifActionNext
-          else -> button.displayName
-        }
-        val builder = CommandButton.Builder(button.icon)
-          .setPlayerCommand(button.playerCommand)
-          .setDisplayName(localizedName)
-          .setEnabled(button.isEnabled)
-          .setExtras(button.extras)
-        val slotArr = button.slots.toArray()
-        if (slotArr.isNotEmpty()) {
-          builder.setSlots(*slotArr)
-        }
-        localized.add(builder.build())
+        return localized.build()
       }
-      return localized.build()
+
+      override fun addNotificationActions(
+        mediaSession: MediaSession,
+        mediaButtons: ImmutableList<CommandButton>,
+        builder: NotificationCompat.Builder,
+        actionFactory: MediaNotification.ActionFactory,
+      ): IntArray {
+        val lang = languageProvider()
+        val player = mediaSession.player
+        builder.setSubText(
+          EchoNotificationLocalizer.playbackStatus(
+            isPlaying = player.isPlaying,
+            playWhenReady = player.playWhenReady,
+            playbackState = player.playbackState,
+            language = lang,
+          )
+        )
+        return super.addNotificationActions(mediaSession, mediaButtons, builder, actionFactory)
+      }
+
+      override fun getNotificationContentTitle(metadata: MediaMetadata): CharSequence {
+        return EchoNotificationLocalizer.resolveMediaTitle(metadata.title, languageProvider())
+      }
     }
 
-    override fun addNotificationActions(
+    fun setSmallIcon(iconResId: Int) {
+      delegate.setSmallIcon(iconResId)
+    }
+
+    override fun createNotification(
       mediaSession: MediaSession,
       mediaButtons: ImmutableList<CommandButton>,
-      builder: NotificationCompat.Builder,
       actionFactory: MediaNotification.ActionFactory,
-    ): IntArray {
-      val lang = languageProvider()
-      val player = mediaSession.player
-      builder.setSubText(
-        EchoNotificationLocalizer.playbackStatus(
-          isPlaying = player.isPlaying,
-          playWhenReady = player.playWhenReady,
-          playbackState = player.playbackState,
-          language = lang,
-        )
+      onNotificationChangedCallback: MediaNotification.Provider.Callback,
+    ): MediaNotification {
+      val base = delegate.createNotification(
+        mediaSession,
+        mediaButtons,
+        actionFactory,
+        onNotificationChangedCallback,
       )
-      return super.addNotificationActions(mediaSession, mediaButtons, builder, actionFactory)
+      if (!SonvaMediaNotificationCardBuilder.shouldUseCustomCard()) {
+        return base
+      }
+      val customNotification = SonvaMediaNotificationCardBuilder.applyCustomCard(
+        context = appContext,
+        baseNotification = base.notification,
+        mediaSession = mediaSession,
+        mediaButtons = mediaButtons,
+        actionFactory = actionFactory,
+        language = languageProvider(),
+        accentColorArgb = accentColorProvider(),
+        isAudioSession = false,
+        isFavorite = false,
+        repeatMode = 0,
+      )
+      return MediaNotification(base.notificationId, customNotification)
     }
 
-    override fun getNotificationContentTitle(metadata: MediaMetadata): CharSequence {
-      return EchoNotificationLocalizer.resolveMediaTitle(metadata.title, languageProvider())
-    }
+    override fun handleCustomCommand(
+      session: MediaSession,
+      action: String,
+      extras: android.os.Bundle,
+    ): Boolean = delegate.handleCustomCommand(session, action, extras)
   }
 }

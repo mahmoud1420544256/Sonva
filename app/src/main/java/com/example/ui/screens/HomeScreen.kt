@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -33,12 +33,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -237,6 +240,13 @@ fun HomeScreen(
     }
   }
 
+  val density = LocalDensity.current
+  var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+  val imeBottomPx = WindowInsets.ime.getBottom(density)
+  val netImePaddingDp = with(density) {
+    (imeBottomPx - bottomBarHeightPx).coerceAtLeast(0).toDp()
+  }
+
   Column(
     modifier = Modifier
       .fillMaxSize()
@@ -244,8 +254,7 @@ fun HomeScreen(
         WindowInsets.navigationBars
           .union(WindowInsets.displayCutout)
           .only(WindowInsetsSides.Horizontal)
-      )
-      .imePadding(),
+      ),
   ) {
     SonvaBrandHeader(
       subtitle = strings.yourPersonalPlayer,
@@ -345,7 +354,8 @@ fun HomeScreen(
       modifier = Modifier
         .weight(1f)
         .fillMaxWidth()
-        .padding(horizontal = 14.dp, vertical = 8.dp),
+        .padding(horizontal = 14.dp, vertical = 8.dp)
+        .padding(bottom = netImePaddingDp),
     ) {
       if (selectedTopTab == 0) {
         VideosScreen(
@@ -437,20 +447,26 @@ fun HomeScreen(
       }
     }
 
-    if (playbackState.currentTrack != null) {
-      MiniPlayer(
-        playbackState = playbackState,
-        onOpenPlayer = onOpenFullPlayer,
-        onPlayPause = onMiniPlayPause,
-        onNext = onMiniNext,
-        onPrevious = onMiniPrevious,
-        modifier = Modifier
-          .padding(horizontal = 8.dp)
-          .padding(bottom = 4.dp)
-          .navigationBarsPadding(),
-      )
-    } else {
-      Spacer(Modifier.navigationBarsPadding())
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .onSizeChanged { bottomBarHeightPx = it.height },
+    ) {
+      if (playbackState.currentTrack != null) {
+        MiniPlayer(
+          playbackState = playbackState,
+          onOpenPlayer = onOpenFullPlayer,
+          onPlayPause = onMiniPlayPause,
+          onNext = onMiniNext,
+          onPrevious = onMiniPrevious,
+          modifier = Modifier
+            .padding(horizontal = 8.dp)
+            .padding(bottom = 4.dp)
+            .navigationBarsPadding(),
+        )
+      } else {
+        Spacer(Modifier.navigationBarsPadding())
+      }
     }
   }
 }

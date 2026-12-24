@@ -515,7 +515,7 @@ class SonvaAudioIntegrationTest {
     assertEquals(1, prevClicks)
     assertEquals(1, openedPlayer)
 
-    // Open drawer -> verify exact 4 rows (Application Settings removed) & drawer branding
+    // Open drawer -> verify exact 3 rows (Application Settings & separate Backup/Restore moved to main Settings) & drawer branding
     composeRule.onNodeWithTag("sonva_drawer_menu_button").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("sonva_drawer_panel").assertIsDisplayed()
@@ -523,7 +523,7 @@ class SonvaAudioIntegrationTest {
     composeRule.onNodeWithTag("sonva_drawer_wordmark").assertIsDisplayed()
     composeRule.onNodeWithTag("sonva_drawer_profiles").assertIsDisplayed()
     composeRule.onNodeWithTag("sonva_drawer_pegel_audio_settings").assertIsDisplayed()
-    composeRule.onNodeWithTag("sonva_drawer_backup_restore").assertIsDisplayed()
+    composeRule.onAllNodesWithTag("sonva_drawer_backup_restore").assertCountEquals(0)
     composeRule.onAllNodesWithTag("sonva_drawer_application_settings").assertCountEquals(0)
     composeRule.onNodeWithTag("sonva_drawer_help_about").assertIsDisplayed()
 
@@ -548,17 +548,7 @@ class SonvaAudioIntegrationTest {
     composeRule.onNodeWithTag("sonva_subpanel_back_btn").performClick()
     composeRule.waitForIdle()
 
-    // 3) Backup & Restore sub-panel
-    composeRule.onNodeWithTag("sonva_drawer_menu_button").performClick()
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("sonva_drawer_backup_restore").performClick()
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("sonva_subpanel_backup_restore").assertIsDisplayed()
-    composeRule.onNodeWithTag("pegel_backup_export_btn").assertIsDisplayed()
-    composeRule.onNodeWithTag("sonva_subpanel_back_btn").performClick()
-    composeRule.waitForIdle()
-
-    // 4) Help & About sub-panel uses unified SONVA identity without Pegel author/donate links
+    // 3) Help & About sub-panel uses unified SONVA identity without Pegel author/donate links
     composeRule.onNodeWithTag("sonva_drawer_menu_button").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("sonva_drawer_help_about").performClick()

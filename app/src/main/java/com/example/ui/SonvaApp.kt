@@ -65,6 +65,7 @@ import com.example.data.preferences.StartupDestination
 import com.example.playback.ExternalAudioErrorReason
 import com.example.playback.ExternalVideoErrorReason
 import com.example.playback.ExternalVideoResolver
+import com.example.playback.MediaEngineHolder
 import com.example.playback.QueueReorderResolver
 import com.example.playback.VideoPlaybackEngine
 import com.example.playback.events.SonvaDomainEvent
@@ -1270,6 +1271,11 @@ fun SonvaApp(
           } else {
             playbackState.currentTrack
           }
+          LaunchedEffect(track?.id) {
+            if (track != null && lyricsState.trackId != track.id) {
+              playerVm.loadLyricsForTrack(track, allowOnline = false)
+            }
+          }
           val initialRaw = if (track != null && lyricsState.trackId == track.id) {
             LyricsParser.formatToRawText(lyricsState.lines)
           } else ""
@@ -1280,6 +1286,19 @@ fun SonvaApp(
             onClear = playerVm::clearCustomLyrics,
             onBack = { navController.popBackStack() },
             currentPositionMs = playbackState.positionMs,
+            playbackState = playbackState,
+            onPlayPause = playerVm::togglePlayPause,
+            onNext = playerVm::next,
+            onPrevious = playerVm::previous,
+            onOpenPlayer = { morphState.expand() },
+            getCurrentPositionMs = {
+              val player = MediaEngineHolder.player
+              if (player != null && playbackState.currentTrack?.id == track?.id) {
+                player.currentPosition.coerceAtLeast(0L)
+              } else {
+                playbackState.positionMs.coerceAtLeast(0L)
+              }
+            },
           )
         }
 
@@ -1572,7 +1591,12 @@ fun SonvaApp(
             onBack = { navController.popBackStack() },
             onExportUnifiedBackupJson = libraryVm::exportUnifiedBackupJson,
             onDecodeUnifiedBackup = libraryVm::decodeUnifiedBackupJson,
-            onRestoreUnifiedBackup = libraryVm::restoreUnifiedBackup,
+            onRestoreUnifiedBackup = { parsed, scope ->
+              libraryVm.restoreUnifiedBackup(parsed, scope)
+            },
+            onRestoreUnifiedBackupSections = { parsed, scope, sections ->
+              libraryVm.restoreUnifiedBackup(parsed, scope, sections)
+            },
           )
         }
 

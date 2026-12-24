@@ -108,7 +108,6 @@ import com.example.ui.pegel.PegelSectionCard
 import com.example.ui.pegel.pegelStringsFor
 import com.example.ui.pegel.profiles.PegelProfilesScreen
 import com.example.ui.pegel.profiles.PegelProfilesViewModel
-import com.example.ui.pegel.settings.PegelBackupSection
 import com.example.ui.pegel.settings.PegelSettingsScreen
 import com.example.ui.pegel.sound.PegelSoundUi
 import com.example.ui.pegel.sound.PegelSoundViewModel
@@ -754,19 +753,6 @@ private fun SonvaDrawerSubPanel(
           SonvaDrawerItem.PROFILES -> PegelProfilesScreen(vm = profilesVm)
 
           SonvaDrawerItem.PEGEL_AUDIO_SETTINGS -> PegelSettingsScreen()
-
-          SonvaDrawerItem.BACKUP_RESTORE -> Column(
-            modifier = Modifier
-              .fillMaxSize()
-              .verticalScroll(rememberScrollState())
-              .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-          ) {
-            PegelBackupSection(
-              index = 0,
-              notify = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
-            )
-          }
 
           SonvaDrawerItem.HELP_ABOUT -> SonvaHelpAndAboutBody(language = language)
         }

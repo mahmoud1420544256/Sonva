@@ -11,14 +11,34 @@ import org.json.JSONException
 import org.json.JSONObject
 import java.util.Locale
 
+enum class SonvaBackupSection(val key: String) {
+  EQUALIZER("equalizer"),
+  AUDIO("audio"),
+  CANVAS("canvas"),
+  VERSE("verse"),
+  PLAYLISTS("playlists"),
+  FAVORITES("favorites"),
+  AURA("aura"),
+  ECHO("echo"),
+  APP_SETTINGS("app_settings"),
+}
+
+data class BackupSectionSummary(
+  val section: SonvaBackupSection,
+  val itemCount: Int,
+  val schemaVersion: Int = 1,
+)
+
 enum class BackupRestoreScope {
   FULL_APP,
   AURA_ONLY,
+  SELECTED_SECTIONS,
 }
 
 enum class UnifiedBackupFormat {
   UNIFIED_V2,
   LEGACY_GENERAL_V1,
+  LEGACY_PEGEL_V1,
 }
 
 sealed interface UnifiedBackupError {
@@ -52,9 +72,14 @@ data class ParsedUnifiedBackup(
   val generalData: JSONObject?,
   val auraData: AuraBackupData?,
   val resonanceData: BackupData?,
+  val availableSections: List<BackupSectionSummary> = emptyList(),
 ) {
   val hasAuraSection: Boolean get() = auraData != null
   val hasResonanceSection: Boolean get() = resonanceData != null
+  val hasEqualizerSection: Boolean get() = hasSection(SonvaBackupSection.EQUALIZER)
+  val hasAudioSection: Boolean get() = hasSection(SonvaBackupSection.AUDIO)
+  fun hasSection(section: SonvaBackupSection): Boolean =
+    availableSections.any { it.section == section }
 }
 
 data class UnifiedBackupRestoreOutcome(
@@ -89,6 +114,27 @@ object SonvaUnifiedBackup {
   const val GENERAL_SECTION_VERSION = 1
   const val AURA_SECTION_VERSION = 1
   const val RESONANCE_SECTION_VERSION = 1
+  const val MODULE_SECTION_VERSION = 1
+
+  private val CANVAS_KEYS = setOf("canvasSettings")
+  private val VERSE_KEYS = setOf("verseTrackPreferences", "customLyrics")
+  private val PLAYLISTS_KEYS = setOf("customPlaylists")
+  private val FAVORITES_KEYS = setOf("favoriteIds")
+  private val ECHO_KEYS = setOf("notificationEnabled", "notificationSoundEnabled", "notificationToneKey")
+  private val AUDIO_GENERAL_KEYS = setOf("playbackBehavior")
+  private val APP_SETTINGS_KEYS = setOf(
+    "userName",
+    "languageCode",
+    "themeMode",
+    "accentColorArgb",
+    "backgroundOpacity",
+    "backgroundBlur",
+    "customBackgroundImageBase64",
+    "minAudioDurationSec",
+    "excludedAudioIds",
+    "allTracksOrder",
+    "trackMetadataOverrides",
+  )
 
   const val MAX_EMBEDDED_IMAGE_BYTES = 5 * 1024 * 1024
 
@@ -195,6 +241,109 @@ object SonvaUnifiedBackup {
           put("data", resonanceObj)
         },
       )
+
+      // Independent versioned logical module sections (future-extensible, inspectable separately).
+      val eqModule = JSONObject().apply {
+        put("profiles", resonanceObj.optJSONArray("profiles") ?: JSONArray())
+        put("presets", resonanceObj.optJSONArray("presets") ?: JSONArray())
+        put("devices", resonanceObj.optJSONArray("devices") ?: JSONArray())
+        resonanceObj.optJSONObject("settings")?.let { s ->
+          put("bassCutoffHz", s.optInt("bassCutoffHz", 80))
+          put("bassMaxDb", s.optInt("bassMaxDb", 12))
+          put("loudnessMaxDb", s.optInt("loudnessMaxDb", 12))
+        }
+        resonanceObj.optJSONObject("sonva_working_state")?.let { w ->
+          put(
+            "workingKnobs",
+            JSONObject().apply {
+              put("eqOn", w.optBoolean("eqOn", true))
+              w.optJSONArray("gainsDb")?.let { put("gainsDb", it) }
+              if (w.has("presetId") && !w.isNull("presetId")) put("presetId", w.optString("presetId"))
+              put("bassOn", w.optBoolean("bassOn", false))
+              put("bassStrength", w.optDouble("bassStrength", 0.5))
+              put("loudnessOn", w.optBoolean("loudnessOn", false))
+              put("loudnessStrength", w.optDouble("loudnessStrength", 0.3))
+              put("virtualizerOn", w.optBoolean("virtualizerOn", false))
+              put("virtualizerStrength", w.optDouble("virtualizerStrength", 0.5))
+            },
+          )
+        }
+        if (resonanceObj.has("sonva_active_profile_name") && !resonanceObj.isNull("sonva_active_profile_name")) {
+          put("activeProfileName", resonanceObj.optString("sonva_active_profile_name"))
+        }
+      }
+      put(
+        SonvaBackupSection.EQUALIZER.key,
+        JSONObject().apply {
+          put("schemaVersion", MODULE_SECTION_VERSION)
+          put("data", eqModule)
+        },
+      )
+
+      val audioModule = JSONObject().apply {
+        resonanceObj.optJSONObject("settings")?.let { s ->
+          put("masterVolumePercent", s.optInt("sonva_master_volume_percent", 100))
+          put("sessionPolicy", s.optString("sonva_session_policy", "PRIVATE_FIRST"))
+          put("showReverb", s.optBoolean("showReverb", true))
+          put("showBalance", s.optBoolean("showBalance", true))
+          put("frameDurationMs", s.optInt("frameDurationMs", 0))
+        }
+        resonanceObj.optJSONObject("sonva_working_state")?.let { w ->
+          put("balance", w.optDouble("balance", 0.0))
+          if (w.has("reverb") && !w.isNull("reverb")) put("reverb", w.optString("reverb"))
+        }
+        sanitizedGeneral.optJSONObject("playbackBehavior")?.let { put("playbackBehavior", it) }
+      }
+      put(
+        SonvaBackupSection.AUDIO.key,
+        JSONObject().apply {
+          put("schemaVersion", MODULE_SECTION_VERSION)
+          put("data", audioModule)
+        },
+      )
+
+      put(
+        SonvaBackupSection.CANVAS.key,
+        JSONObject().apply {
+          put("schemaVersion", MODULE_SECTION_VERSION)
+          put("data", pickKeys(sanitizedGeneral, CANVAS_KEYS))
+        },
+      )
+      put(
+        SonvaBackupSection.VERSE.key,
+        JSONObject().apply {
+          put("schemaVersion", MODULE_SECTION_VERSION)
+          put("data", pickKeys(sanitizedGeneral, VERSE_KEYS))
+        },
+      )
+      put(
+        SonvaBackupSection.PLAYLISTS.key,
+        JSONObject().apply {
+          put("schemaVersion", MODULE_SECTION_VERSION)
+          put("data", pickKeys(sanitizedGeneral, PLAYLISTS_KEYS))
+        },
+      )
+      put(
+        SonvaBackupSection.FAVORITES.key,
+        JSONObject().apply {
+          put("schemaVersion", MODULE_SECTION_VERSION)
+          put("data", pickKeys(sanitizedGeneral, FAVORITES_KEYS))
+        },
+      )
+      put(
+        SonvaBackupSection.ECHO.key,
+        JSONObject().apply {
+          put("schemaVersion", MODULE_SECTION_VERSION)
+          put("data", pickKeys(sanitizedGeneral, ECHO_KEYS))
+        },
+      )
+      put(
+        SonvaBackupSection.APP_SETTINGS.key,
+        JSONObject().apply {
+          put("schemaVersion", MODULE_SECTION_VERSION)
+          put("data", pickKeys(sanitizedGeneral, APP_SETTINGS_KEYS))
+        },
+      )
     }
 
     val root = JSONObject().apply {
@@ -213,6 +362,28 @@ object SonvaUnifiedBackup {
       JSONObject(rawJson)
     } catch (_: JSONException) {
       return fail(UnifiedBackupError.InvalidJson)
+    }
+
+    // Standalone legacy Pegel/Equalizer v1 backup (`app = "pegel"`, `format = 1`, `kind = "backup"`).
+    if (root.optString("app") == "pegel") {
+      val pegelData = BackupCodec.decode(rawJson).getOrElse { err ->
+        val formatErr = (err as? com.example.data.pegel.BackupException)?.error
+        return when (formatErr) {
+          is com.example.data.pegel.BackupError.NewerFormat ->
+            fail(UnifiedBackupError.UnsupportedSchemaVersion(formatErr.format))
+          else -> fail(UnifiedBackupError.InvalidIdentity)
+        }
+      }
+      return Result.success(
+        ParsedUnifiedBackup(
+          format = UnifiedBackupFormat.LEGACY_PEGEL_V1,
+          exportedAtMs = 0L,
+          generalData = null,
+          auraData = null,
+          resonanceData = pegelData,
+          availableSections = buildSectionSummaries(null, null, pegelData),
+        )
+      )
     }
 
     if (root.optString("app") != APP_ID) {
@@ -249,6 +420,7 @@ object SonvaUnifiedBackup {
           generalData = sanitized,
           auraData = null,
           resonanceData = null,
+          availableSections = buildSectionSummaries(sanitized, null, null),
         )
       )
     }
@@ -285,8 +457,76 @@ object SonvaUnifiedBackup {
         generalData = sanitizedGeneral,
         auraData = auraData,
         resonanceData = resonanceData,
+        availableSections = buildSectionSummaries(sanitizedGeneral, auraData, resonanceData),
       )
     )
+  }
+
+  private fun pickKeys(source: JSONObject, keys: Set<String>): JSONObject {
+    val out = JSONObject()
+    keys.forEach { key ->
+      if (source.has(key)) out.put(key, source.get(key))
+    }
+    return out
+  }
+
+  fun buildPartialGeneralJson(general: JSONObject, sections: Set<SonvaBackupSection>): JSONObject {
+    val allowed = mutableSetOf<String>()
+    if (SonvaBackupSection.CANVAS in sections) allowed.addAll(CANVAS_KEYS)
+    if (SonvaBackupSection.VERSE in sections) allowed.addAll(VERSE_KEYS)
+    if (SonvaBackupSection.PLAYLISTS in sections) allowed.addAll(PLAYLISTS_KEYS)
+    if (SonvaBackupSection.FAVORITES in sections) allowed.addAll(FAVORITES_KEYS)
+    if (SonvaBackupSection.ECHO in sections) allowed.addAll(ECHO_KEYS)
+    if (SonvaBackupSection.AUDIO in sections) allowed.addAll(AUDIO_GENERAL_KEYS)
+    if (SonvaBackupSection.APP_SETTINGS in sections) allowed.addAll(APP_SETTINGS_KEYS)
+    return pickKeys(sanitizeGeneralJson(general), allowed)
+  }
+
+  private fun buildSectionSummaries(
+    general: JSONObject?,
+    aura: AuraBackupData?,
+    resonance: BackupData?,
+  ): List<BackupSectionSummary> {
+    val list = mutableListOf<BackupSectionSummary>()
+    if (resonance != null) {
+      val eqCount = resonance.profiles.size + resonance.presets.size + (if (resonance.workingState != null) 1 else 0)
+      list.add(BackupSectionSummary(SonvaBackupSection.EQUALIZER, eqCount))
+      val audioCount = 1 + (if (general?.has("playbackBehavior") == true) 1 else 0)
+      list.add(BackupSectionSummary(SonvaBackupSection.AUDIO, audioCount))
+    } else if (general?.has("playbackBehavior") == true) {
+      list.add(BackupSectionSummary(SonvaBackupSection.AUDIO, 1))
+    }
+    if (general != null) {
+      if (general.has("canvasSettings")) {
+        list.add(BackupSectionSummary(SonvaBackupSection.CANVAS, general.optJSONObject("canvasSettings")?.length() ?: 0))
+      }
+      if (general.has("verseTrackPreferences") || general.has("customLyrics")) {
+        val verseCount = (general.optJSONObject("verseTrackPreferences")?.length() ?: 0) +
+          (general.optJSONObject("customLyrics")?.length() ?: 0)
+        list.add(BackupSectionSummary(SonvaBackupSection.VERSE, verseCount))
+      }
+      if (general.has("customPlaylists")) {
+        list.add(BackupSectionSummary(SonvaBackupSection.PLAYLISTS, general.optJSONObject("customPlaylists")?.length() ?: 0))
+      }
+      if (general.has("favoriteIds")) {
+        list.add(BackupSectionSummary(SonvaBackupSection.FAVORITES, general.optJSONArray("favoriteIds")?.length() ?: 0))
+      }
+      if (aura != null) {
+        val auraCount = aura.events.size + aura.sessions.size + aura.feedback.size + aura.habitStates.size
+        list.add(BackupSectionSummary(SonvaBackupSection.AURA, auraCount))
+      }
+      if (ECHO_KEYS.any { general.has(it) }) {
+        list.add(BackupSectionSummary(SonvaBackupSection.ECHO, ECHO_KEYS.count { general.has(it) }))
+      }
+      val appCount = APP_SETTINGS_KEYS.count { general.has(it) }
+      if (appCount > 0) {
+        list.add(BackupSectionSummary(SonvaBackupSection.APP_SETTINGS, appCount))
+      }
+    } else if (aura != null) {
+      val auraCount = aura.events.size + aura.sessions.size + aura.feedback.size + aura.habitStates.size
+      list.add(BackupSectionSummary(SonvaBackupSection.AURA, auraCount))
+    }
+    return list
   }
 
   private fun extractSectionObject(
@@ -660,6 +900,9 @@ object SonvaUnifiedBackup {
     snapshotResonance: suspend () -> RS,
     applyResonance: suspend (BackupData) -> Unit,
     rollbackResonance: suspend (RS) -> Unit,
+    selectedSections: Set<SonvaBackupSection> = emptySet(),
+    applyEqualizerOnly: (suspend (BackupData) -> Unit)? = null,
+    applyAudioOnly: (suspend (BackupData) -> Unit)? = null,
   ): UnifiedBackupRestoreOutcome {
     if (scope == BackupRestoreScope.AURA_ONLY) {
       val auraData = parsed.auraData
@@ -696,7 +939,151 @@ object SonvaUnifiedBackup {
       }
     }
 
-    // FULL_APP restore
+    if (scope == BackupRestoreScope.SELECTED_SECTIONS) {
+      if (selectedSections.isEmpty()) {
+        return UnifiedBackupRestoreOutcome(
+          success = false,
+          scope = scope,
+          format = parsed.format,
+          error = UnifiedBackupError.MissingOrInvalidSection("selectedSections"),
+        )
+      }
+      var generalSnap: GS? = null
+      var auraSnap: AS? = null
+      var resonanceSnap: RS? = null
+      var attemptedGeneral = false
+      var attemptedAura = false
+      var attemptedResonance = false
+      val restored = mutableListOf<String>()
+      var failingSection = "selectedSections"
+
+      val generalSubset = parsed.generalData?.let { buildPartialGeneralJson(it, selectedSections) }
+      val shouldApplyGeneral = generalSubset != null && generalSubset.length() > 0
+      val shouldApplyAura = SonvaBackupSection.AURA in selectedSections && parsed.auraData != null
+      val wantEq = SonvaBackupSection.EQUALIZER in selectedSections && parsed.resonanceData != null
+      val wantAudio = SonvaBackupSection.AUDIO in selectedSections && parsed.resonanceData != null
+      val shouldApplyResonance = wantEq || wantAudio
+
+      return try {
+        if (shouldApplyGeneral) generalSnap = snapshotGeneral()
+        if (shouldApplyAura) auraSnap = snapshotAura()
+        if (shouldApplyResonance) resonanceSnap = snapshotResonance()
+
+        if (shouldApplyGeneral && generalSubset != null) {
+          failingSection = SECTION_GENERAL
+          attemptedGeneral = true
+          if (!applyGeneral(generalSubset)) {
+            throw IllegalStateException("Partial general restore returned false")
+          }
+          selectedSections.filter {
+            it in setOf(
+              SonvaBackupSection.CANVAS,
+              SonvaBackupSection.VERSE,
+              SonvaBackupSection.PLAYLISTS,
+              SonvaBackupSection.FAVORITES,
+              SonvaBackupSection.ECHO,
+              SonvaBackupSection.APP_SETTINGS,
+            ) && parsed.hasSection(it)
+          }.forEach { restored.add(it.key) }
+        }
+
+        if (shouldApplyAura && parsed.auraData != null) {
+          failingSection = SECTION_AURA
+          attemptedAura = true
+          applyAura(parsed.auraData)
+          restored.add(SonvaBackupSection.AURA.key)
+        }
+
+        if (shouldApplyResonance && parsed.resonanceData != null) {
+          failingSection = SECTION_RESONANCE
+          attemptedResonance = true
+          when {
+            wantEq && wantAudio -> {
+              applyResonance(parsed.resonanceData)
+              restored.add(SonvaBackupSection.EQUALIZER.key)
+              restored.add(SonvaBackupSection.AUDIO.key)
+            }
+            wantEq -> {
+              (applyEqualizerOnly ?: applyResonance)(parsed.resonanceData)
+              restored.add(SonvaBackupSection.EQUALIZER.key)
+            }
+            wantAudio -> {
+              (applyAudioOnly ?: applyResonance)(parsed.resonanceData)
+              restored.add(SonvaBackupSection.AUDIO.key)
+            }
+          }
+        }
+
+        if (restored.isEmpty()) {
+          return UnifiedBackupRestoreOutcome(
+            success = false,
+            scope = scope,
+            format = parsed.format,
+            error = UnifiedBackupError.MissingOrInvalidSection("selectedSections"),
+          )
+        }
+
+        UnifiedBackupRestoreOutcome(
+          success = true,
+          scope = scope,
+          format = parsed.format,
+          restoredSections = restored.distinct(),
+        )
+      } catch (e: Throwable) {
+        if (attemptedResonance && resonanceSnap != null) {
+          runCatching { rollbackResonance(resonanceSnap) }
+        }
+        if (attemptedAura && auraSnap != null) {
+          runCatching { rollbackAura(auraSnap) }
+        }
+        if (attemptedGeneral && generalSnap != null) {
+          runCatching { rollbackGeneral(generalSnap) }
+        }
+        UnifiedBackupRestoreOutcome(
+          success = false,
+          scope = scope,
+          format = parsed.format,
+          error = UnifiedBackupError.RestoreRolledBack(failingSection, e.message),
+        )
+      }
+    }
+
+    // FULL_APP restore (supports UNIFIED_V2, LEGACY_GENERAL_V1, and standalone LEGACY_PEGEL_V1)
+    if (parsed.format == UnifiedBackupFormat.LEGACY_PEGEL_V1) {
+      val resonanceData = parsed.resonanceData
+        ?: return UnifiedBackupRestoreOutcome(
+          success = false,
+          scope = scope,
+          format = parsed.format,
+          error = UnifiedBackupError.MissingOrInvalidSection(SECTION_RESONANCE),
+        )
+      val snap = runCatching { snapshotResonance() }.getOrElse { err ->
+        return UnifiedBackupRestoreOutcome(
+          success = false,
+          scope = scope,
+          format = parsed.format,
+          error = UnifiedBackupError.RestoreRolledBack(SECTION_RESONANCE, err.message),
+        )
+      }
+      return try {
+        applyResonance(resonanceData)
+        UnifiedBackupRestoreOutcome(
+          success = true,
+          scope = scope,
+          format = parsed.format,
+          restoredSections = listOf(SonvaBackupSection.EQUALIZER.key, SonvaBackupSection.AUDIO.key),
+        )
+      } catch (e: Throwable) {
+        runCatching { rollbackResonance(snap) }
+        UnifiedBackupRestoreOutcome(
+          success = false,
+          scope = scope,
+          format = parsed.format,
+          error = UnifiedBackupError.RestoreRolledBack(SECTION_RESONANCE, e.message),
+        )
+      }
+    }
+
     val generalData = parsed.generalData
       ?: return UnifiedBackupRestoreOutcome(
         success = false,

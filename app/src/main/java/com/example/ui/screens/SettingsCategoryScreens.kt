@@ -60,6 +60,8 @@ import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -94,6 +96,7 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.data.backup.BackupRestoreScope
 import com.example.data.backup.ParsedUnifiedBackup
+import com.example.data.backup.SonvaBackupSection
 import com.example.data.backup.UnifiedBackupError
 import com.example.data.backup.UnifiedBackupException
 import com.example.data.backup.UnifiedBackupFormat
@@ -1138,6 +1141,7 @@ fun BackupAboutSettingsScreen(
   onExportUnifiedBackupJson: (suspend () -> String)? = null,
   onDecodeUnifiedBackup: ((String) -> Result<ParsedUnifiedBackup>)? = null,
   onRestoreUnifiedBackup: (suspend (ParsedUnifiedBackup, BackupRestoreScope) -> UnifiedBackupRestoreOutcome)? = null,
+  onRestoreUnifiedBackupSections: (suspend (ParsedUnifiedBackup, BackupRestoreScope, Set<SonvaBackupSection>) -> UnifiedBackupRestoreOutcome)? = null,
 ) {
   val strings = LocalSonvaStrings.current
   val glass = LocalSonvaGlass.current
@@ -1151,9 +1155,11 @@ fun BackupAboutSettingsScreen(
   var isPreparingApkShare by remember { mutableStateOf(false) }
   var isBackupBusy by remember { mutableStateOf(false) }
   var pendingRestore by remember { mutableStateOf<ParsedUnifiedBackup?>(null) }
+  var selectedRestoreSections by remember { mutableStateOf<Set<SonvaBackupSection>>(emptySet()) }
 
   val exportAvailable = onExportUnifiedBackupJson != null || onExportBackupJson != null
-  val importAvailable = (onDecodeUnifiedBackup != null && onRestoreUnifiedBackup != null) || onImportBackupJson != null
+  val hasUnifiedRestore = onRestoreUnifiedBackupSections != null || onRestoreUnifiedBackup != null
+  val importAvailable = (onDecodeUnifiedBackup != null && hasUnifiedRestore) || onImportBackupJson != null
 
   fun mapDecodeErrorMessage(err: Throwable?): String {
     val typed = (err as? UnifiedBackupException)?.error
@@ -1236,11 +1242,12 @@ fun BackupAboutSettingsScreen(
           snackbarHostState.showSnackbar(strings.restoreCorruptedError)
           return@launch
         }
-        if (onDecodeUnifiedBackup != null && onRestoreUnifiedBackup != null) {
+        if (onDecodeUnifiedBackup != null && hasUnifiedRestore) {
           val decoded = onDecodeUnifiedBackup(raw)
           isBackupBusy = false
           decoded.onSuccess { parsed ->
             pendingRestore = parsed
+            selectedRestoreSections = parsed.availableSections.map { it.section }.toSet()
           }.onFailure { err ->
             snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(mapDecodeErrorMessage(err))
@@ -1257,13 +1264,33 @@ fun BackupAboutSettingsScreen(
     }
   }
 
-  fun performRestoreChoice(choice: BackupRestoreScope) {
+  fun sectionLabel(section: SonvaBackupSection): String = when (section) {
+    SonvaBackupSection.EQUALIZER -> if (strings.isArabic) "إعدادات المعادل" else if (strings.language == AppLanguage.FR) "Égaliseur" else "Equalizer"
+    SonvaBackupSection.AUDIO -> if (strings.isArabic) "إعدادات الصوت" else if (strings.language == AppLanguage.FR) "Audio" else "Audio Settings"
+    SonvaBackupSection.CANVAS -> "Canvas"
+    SonvaBackupSection.VERSE -> "Verse"
+    SonvaBackupSection.PLAYLISTS -> if (strings.isArabic) "قوائم التشغيل" else if (strings.language == AppLanguage.FR) "Playlists" else "Playlists"
+    SonvaBackupSection.FAVORITES -> if (strings.isArabic) "المفضلة" else if (strings.language == AppLanguage.FR) "Favoris" else "Favorites"
+    SonvaBackupSection.AURA -> "Aura"
+    SonvaBackupSection.ECHO -> "Echo"
+    SonvaBackupSection.APP_SETTINGS -> if (strings.isArabic) "إعدادات التطبيق" else if (strings.language == AppLanguage.FR) "Réglages app" else "App Settings"
+  }
+
+  fun performRestoreChoice(
+    choice: BackupRestoreScope,
+    sections: Set<SonvaBackupSection> = emptySet(),
+  ) {
     val parsed = pendingRestore ?: return
-    val restoreFn = onRestoreUnifiedBackup ?: return
     pendingRestore = null
     isBackupBusy = true
     scope.launch {
-      val outcome = runCatching { restoreFn(parsed, choice) }.getOrElse { err ->
+      val outcome = runCatching {
+        if (onRestoreUnifiedBackupSections != null) {
+          onRestoreUnifiedBackupSections(parsed, choice, sections)
+        } else {
+          onRestoreUnifiedBackup!!.invoke(parsed, choice)
+        }
+      }.getOrElse { err ->
         UnifiedBackupRestoreOutcome(
           success = false,
           scope = choice,
@@ -1301,8 +1328,93 @@ fun BackupAboutSettingsScreen(
         )
       },
       text = {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          val isLegacy = parsed.format == UnifiedBackupFormat.LEGACY_GENERAL_V1
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          val formatBadge = when (parsed.format) {
+            UnifiedBackupFormat.UNIFIED_V2 -> if (strings.isArabic) "نسخة SONVA الموحدة (v2)" else "SONVA Unified Backup (v2)"
+            UnifiedBackupFormat.LEGACY_GENERAL_V1 -> if (strings.isArabic) "نسخة تطبيق قديمة (v1)" else "Legacy App Backup (v1)"
+            UnifiedBackupFormat.LEGACY_PEGEL_V1 -> if (strings.isArabic) "نسخة معادل منفصلة قديمة (v1)" else "Legacy Equalizer Backup (v1)"
+          }
+          Text(
+            text = formatBadge,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = accent,
+            modifier = Modifier.testTag("settings_restore_format_label"),
+          )
+
+          if (parsed.availableSections.isNotEmpty()) {
+            Text(
+              text = if (strings.isArabic) "الأقسام الموجودة في النسخة:" else "Sections included in this backup:",
+              style = MaterialTheme.typography.labelSmall,
+              color = palette.textSecondary,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              parsed.availableSections.forEach { summary ->
+                val checked = summary.section in selectedRestoreSections
+                Surface(
+                  shape = RoundedCornerShape(12.dp),
+                  color = palette.innerPillFill,
+                  border = BorderStroke(
+                    1.dp,
+                    if (checked) accent.copy(alpha = 0.50f) else palette.textSecondary.copy(alpha = 0.16f),
+                  ),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                      selectedRestoreSections = if (checked) {
+                        selectedRestoreSections - summary.section
+                      } else {
+                        selectedRestoreSections + summary.section
+                      }
+                    }
+                    .testTag("settings_restore_section_${summary.section.key}"),
+                ) {
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                  ) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(4.dp),
+                      modifier = Modifier.weight(1f),
+                    ) {
+                      Checkbox(
+                        checked = checked,
+                        onCheckedChange = { isChecked ->
+                          selectedRestoreSections = if (isChecked) {
+                            selectedRestoreSections + summary.section
+                          } else {
+                            selectedRestoreSections - summary.section
+                          }
+                        },
+                        colors = CheckboxDefaults.colors(checkedColor = accent),
+                      )
+                      Text(
+                        text = sectionLabel(summary.section),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                    Text(
+                      text = "v${summary.schemaVersion} • ${summary.itemCount}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = palette.textSecondary,
+                    )
+                  }
+                }
+              }
+            }
+          }
+
           Surface(
             shape = RoundedCornerShape(16.dp),
             color = palette.innerPillFill,
@@ -1313,8 +1425,8 @@ fun BackupAboutSettingsScreen(
               .testTag("settings_restore_full_btn"),
           ) {
             Column(
-              modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-              verticalArrangement = Arrangement.spacedBy(4.dp),
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+              verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
               Text(
                 text = strings.restoreFullAppOption,
@@ -1323,10 +1435,47 @@ fun BackupAboutSettingsScreen(
                 color = accent,
               )
               Text(
-                text = if (isLegacy) strings.restoreFullLegacySubtitle else strings.restoreFullAppSubtitle,
+                text = when (parsed.format) {
+                  UnifiedBackupFormat.LEGACY_GENERAL_V1 -> strings.restoreFullLegacySubtitle
+                  UnifiedBackupFormat.LEGACY_PEGEL_V1 -> if (strings.isArabic) "استعادة إعدادات المعادل والصوت من النسخة القديمة" else "Restore equalizer and audio settings from legacy backup"
+                  UnifiedBackupFormat.UNIFIED_V2 -> strings.restoreFullAppSubtitle
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = palette.textSecondary,
               )
+            }
+          }
+
+          if (parsed.availableSections.isNotEmpty() && onRestoreUnifiedBackupSections != null) {
+            Surface(
+              shape = RoundedCornerShape(16.dp),
+              color = palette.innerPillFill,
+              border = BorderStroke(
+                1.dp,
+                if (selectedRestoreSections.isNotEmpty()) accent.copy(alpha = 0.35f) else palette.textSecondary.copy(alpha = 0.2f),
+              ),
+              enabled = selectedRestoreSections.isNotEmpty(),
+              onClick = { performRestoreChoice(BackupRestoreScope.SELECTED_SECTIONS, selectedRestoreSections) },
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_restore_selected_btn"),
+            ) {
+              Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+              ) {
+                Text(
+                  text = if (strings.isArabic) "استعادة الأقسام المحددة (${selectedRestoreSections.size})" else "Restore Selected Sections (${selectedRestoreSections.size})",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = if (selectedRestoreSections.isNotEmpty()) palette.textPrimary else palette.textSecondary.copy(alpha = 0.6f),
+                )
+                Text(
+                  text = if (strings.isArabic) "يستعيد الأقسام المحددة فقط دون المساس ببقية البيانات" else "Restores only checked sections without touching other data",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = palette.textSecondary,
+                )
+              }
             }
           }
 
@@ -1344,8 +1493,8 @@ fun BackupAboutSettingsScreen(
               .testTag("settings_restore_aura_btn"),
           ) {
             Column(
-              modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-              verticalArrangement = Arrangement.spacedBy(4.dp),
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+              verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
               Text(
                 text = strings.restoreAuraOnlyOption,
@@ -1520,13 +1669,15 @@ fun BackupAboutSettingsScreen(
         )
         PegelWrapRow(horizontalSpacing = 6.dp, verticalSpacing = 6.dp) {
           listOf(
-            copy.backupChipTheme,
-            copy.backupChipPlaylists,
-            copy.backupChipFavorites,
-            copy.backupChipLyrics,
-            copy.backupChipPlayback,
-            strings.unifiedBackupChipAura,
-            strings.unifiedBackupChipResonance,
+            sectionLabel(SonvaBackupSection.EQUALIZER),
+            sectionLabel(SonvaBackupSection.AUDIO),
+            sectionLabel(SonvaBackupSection.CANVAS),
+            sectionLabel(SonvaBackupSection.VERSE),
+            sectionLabel(SonvaBackupSection.PLAYLISTS),
+            sectionLabel(SonvaBackupSection.FAVORITES),
+            sectionLabel(SonvaBackupSection.AURA),
+            sectionLabel(SonvaBackupSection.ECHO),
+            sectionLabel(SonvaBackupSection.APP_SETTINGS),
           ).forEach { chipLabel ->
             SonvaSettingsMiniPill(text = chipLabel, palette = subPalette)
           }

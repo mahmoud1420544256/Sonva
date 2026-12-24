@@ -33,7 +33,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
@@ -48,6 +48,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -79,7 +80,9 @@ import com.example.ui.components.SongActionsBottomSheet
 import com.example.ui.components.SonvaPlayShuffleButtons
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.hasLyricsForTrack
+import com.example.ui.components.rememberSonvaBevelGlassStyle
 import com.example.ui.components.shareAudioTrack
+import com.example.ui.components.sonvaBackButtonBorder
 import com.example.ui.i18n.LocalSonvaStrings
 import com.example.ui.theme.LocalSonvaGlass
 
@@ -363,27 +366,40 @@ private fun CollectionDetailContent(
           .only(WindowInsetsSides.Horizontal)
       ),
   ) {
-    // Minimal YouTube Music-style top bar with back arrow and scroll-revealed title
+    val bevelStyle = rememberSonvaBevelGlassStyle(glass)
+
+    // Top bar using the approved SONVA rounded-square bordered chevron back button and scroll-revealed title
     Row(
       modifier = Modifier
         .fillMaxWidth()
         .statusBarsPadding()
-        .padding(horizontal = 8.dp, vertical = 4.dp),
+        .padding(horizontal = 16.dp, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      IconButton(
+      Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = glass.cardFill,
+        border = sonvaBackButtonBorder(glass),
+        tonalElevation = 0.dp,
         onClick = onBack,
         modifier = Modifier
           .size(48.dp)
-          .clip(CircleShape)
           .testTag("appbar_back_button"),
       ) {
-        Icon(
-          imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-          contentDescription = stringResource(R.string.cd_back),
-          tint = glass.textPrimary,
-          modifier = Modifier.size(24.dp),
-        )
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .background(bevelStyle.bevelBrush),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+            contentDescription = stringResource(R.string.cd_back),
+            tint = glass.textPrimary,
+            modifier = Modifier.size(26.dp),
+          )
+        }
       }
 
       AnimatedVisibility(
@@ -399,7 +415,6 @@ private fun CollectionDetailContent(
           color = glass.textPrimary,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.padding(horizontal = 6.dp),
         )
       }
     }

@@ -21,11 +21,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -43,6 +45,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
@@ -85,6 +88,7 @@ import androidx.compose.material3.TextButton
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -95,6 +99,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,8 +113,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -132,6 +139,8 @@ import coil.compose.SubcomposeAsyncImage
 import com.example.R
 import com.example.data.aura.AuraVerseRecommendation
 import com.example.data.lyrics.LyricsParser
+import com.example.data.lyrics.VerseEditorDraftStore
+import com.example.data.model.AppLanguage
 import com.example.data.model.AudioTrack
 import com.example.data.model.PlaybackSnapshot
 import com.example.data.model.SonvaThemeMode
@@ -142,6 +151,7 @@ import com.example.ui.components.AlbumArtImage
 import com.example.ui.components.EditTrackDetailsDialog
 import com.example.ui.components.GlassAppBar
 import com.example.ui.components.GlassCard
+import com.example.ui.components.MiniPlayer
 import com.example.ui.components.SonvaConcavePlayPauseButton
 import com.example.ui.components.SonvaRadiantSeekThumb
 import com.example.ui.components.formatDurationMs
@@ -1460,15 +1470,6 @@ private fun formatOffsetSec(offsetMs: Long): String {
   return if (sec > 0) String.format(Locale.US, "+%.1fs", sec) else String.format(Locale.US, "%.1fs", sec)
 }
 
-private fun formatLrcTimestampTag(ms: Long): String {
-  val safe = ms.coerceAtLeast(0L)
-  val totalSec = safe / 1000L
-  val min = totalSec / 60L
-  val sec = totalSec % 60L
-  val centi = (safe % 1000L) / 10L
-  return String.format(Locale.US, "[%02d:%02d.%02d]", min, sec, centi)
-}
-
 @Composable
 private fun LyricsModePillTab(
   selected: Boolean,
@@ -1574,20 +1575,99 @@ fun EditLyricsScreen(
   onClear: (AudioTrack) -> Unit,
   onBack: () -> Unit,
   currentPositionMs: Long = 0L,
+  playbackState: PlaybackSnapshot? = null,
+  onPlayPause: (() -> Unit)? = null,
+  onNext: (() -> Unit)? = null,
+  onPrevious: (() -> Unit)? = null,
+  onOpenPlayer: (() -> Unit)? = null,
+  getCurrentPositionMs: (() -> Long)? = null,
+  draftStore: VerseEditorDraftStore? = null,
+  enableLocalDraftPersistence: Boolean = true,
 ) {
   val strings = LocalSonvaStrings.current
   val glass = LocalSonvaGlass.current
   val accent = MaterialTheme.colorScheme.primary
-  var fieldValue by remember(track?.id, initialRawText) {
+  val context = LocalContext.current
+  val density = LocalDensity.current
+
+  val resolvedDraftStore = draftStore ?: if (enableLocalDraftPersistence) {
+    remember(context) { VerseEditorDraftStore.getInstance(context) }
+  } else {
+    null
+  }
+
+  val restoredDraft = remember(track?.id, resolvedDraftStore) {
+    track?.id?.let { id -> resolvedDraftStore?.loadDraft(id) }
+      ?.takeIf { it.draftText != it.baseRawText && it.draftText != initialRawText }
+  }
+
+  var baseRawText by remember(track?.id) {
+    mutableStateOf(restoredDraft?.baseRawText ?: initialRawText)
+  }
+  var fieldValue by remember(track?.id) {
+    val startText = restoredDraft?.draftText ?: initialRawText
     mutableStateOf(
       TextFieldValue(
-        text = initialRawText,
-        selection = TextRange(initialRawText.length),
+        text = startText,
+        selection = TextRange(startText.length),
       )
     )
   }
-  var showClearConfirm by remember { mutableStateOf(false) }
+  var undoStack by remember(track?.id) {
+    mutableStateOf(restoredDraft?.undoHistory.orEmpty())
+  }
+  var hasUserEdited by remember(track?.id) {
+    mutableStateOf(restoredDraft != null)
+  }
+  val skipDraftSaveOnDispose = remember(track?.id) {
+    java.util.concurrent.atomic.AtomicBoolean(false)
+  }
 
+  // Keep editor synced when lyrics finish loading asynchronously, unless user has edits/draft.
+  LaunchedEffect(track?.id, initialRawText) {
+    if (!hasUserEdited && fieldValue.text != initialRawText) {
+      baseRawText = initialRawText
+      fieldValue = TextFieldValue(
+        text = initialRawText,
+        selection = TextRange(initialRawText.length),
+      )
+      undoStack = emptyList()
+    } else if (restoredDraft == null && !hasUserEdited) {
+      baseRawText = initialRawText
+    }
+  }
+
+  val latestTrack by rememberUpdatedState(track)
+  val latestFieldText by rememberUpdatedState(fieldValue.text)
+  val latestBaseRawText by rememberUpdatedState(baseRawText)
+  val latestUndoStack by rememberUpdatedState(undoStack)
+  val latestDraftStore by rememberUpdatedState(resolvedDraftStore)
+
+  DisposableEffect(track?.id) {
+    onDispose {
+      val currentTrack = latestTrack ?: return@onDispose
+      if (skipDraftSaveOnDispose.get()) return@onDispose
+      if (latestFieldText != latestBaseRawText) {
+        latestDraftStore?.saveDraft(
+          trackId = currentTrack.id,
+          draftText = latestFieldText,
+          baseRawText = latestBaseRawText,
+          undoHistory = latestUndoStack,
+        )
+      }
+    }
+  }
+
+  var showClearConfirm by remember { mutableStateOf(false) }
+  var showDiscardConfirm by remember { mutableStateOf(false) }
+  var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+
+  val imeBottomPx = WindowInsets.ime.getBottom(density)
+  val netImePaddingDp = with(density) {
+    (imeBottomPx - bottomBarHeightPx).coerceAtLeast(0).toDp()
+  }
+
+  val hasUnsavedChanges = fieldValue.text != baseRawText
   val nonEmptyLineCount = remember(fieldValue.text) {
     fieldValue.text.lineSequence().count { it.isNotBlank() }
   }
@@ -1595,13 +1675,67 @@ fun EditLyricsScreen(
     LyricsParser.parseSmart(fieldValue.text).any { it.isSynced }
   }
 
+  // Localized copy for the Verse editor additions (AR / FR / EN)
+  val undoLabel = when (strings.language) {
+    AppLanguage.AR -> "تراجع"
+    AppLanguage.FR -> "Annuler"
+    AppLanguage.EN -> "Undo"
+  }
+  val unsavedDraftLabel = when (strings.language) {
+    AppLanguage.AR -> "مسودة غير محفوظة"
+    AppLanguage.FR -> "Brouillon non enregistré"
+    AppLanguage.EN -> "Unsaved draft"
+  }
+  val discardLabel = when (strings.language) {
+    AppLanguage.AR -> "تجاهل"
+    AppLanguage.FR -> "Ignorer"
+    AppLanguage.EN -> "Discard"
+  }
+  val discardDialogTitle = when (strings.language) {
+    AppLanguage.AR -> "تجاهل المسودة؟"
+    AppLanguage.FR -> "Ignorer le brouillon ?"
+    AppLanguage.EN -> "Discard draft?"
+  }
+  val discardDialogMessage = when (strings.language) {
+    AppLanguage.AR -> "هل تريد تجاهل التعديلات غير المحفوظة والعودة إلى الكلمات الأصلية؟"
+    AppLanguage.FR -> "Voulez-vous ignorer les modifications non enregistrées et revenir aux paroles d'origine ?"
+    AppLanguage.EN -> "Discard unsaved edits and revert to the original lyrics?"
+  }
+  val discardRevertLabel = when (strings.language) {
+    AppLanguage.AR -> "تجاهل والعودة للأصل"
+    AppLanguage.FR -> "Revenir à l'original"
+    AppLanguage.EN -> "Revert to original"
+  }
+  val discardExitLabel = when (strings.language) {
+    AppLanguage.AR -> "تجاهل والخروج"
+    AppLanguage.FR -> "Ignorer et quitter"
+    AppLanguage.EN -> "Discard & exit"
+  }
+
+  fun persistDraft(nextText: String, nextUndo: List<String>) {
+    val activeTrack = track ?: return
+    skipDraftSaveOnDispose.set(false)
+    resolvedDraftStore?.saveDraft(
+      trackId = activeTrack.id,
+      draftText = nextText,
+      baseRawText = baseRawText,
+      undoHistory = nextUndo,
+    )
+  }
+
+  fun pushUndoSnapshot(previousText: String): List<String> {
+    if (undoStack.lastOrNull() == previousText) return undoStack
+    return (undoStack + previousText).takeLast(VerseEditorDraftStore.MAX_UNDO_STEPS)
+  }
+
+  val dialogContainer = when (glass.themeMode) {
+    SonvaThemeMode.LIGHT -> Color(0xFFFFFFFF)
+    SonvaThemeMode.SYSTEM,
+    SonvaThemeMode.DARK -> Color(0xFF141418)
+    SonvaThemeMode.COLORFUL -> Color(0xFF141B29)
+  }
+
   if (showClearConfirm && track != null) {
-    val dialogContainer = when (glass.themeMode) {
-      SonvaThemeMode.LIGHT -> Color(0xFFFFFFFF)
-      SonvaThemeMode.SYSTEM,
-      SonvaThemeMode.DARK -> Color(0xFF141418)
-      SonvaThemeMode.COLORFUL -> Color(0xFF141B29)
-    }
     AlertDialog(
       onDismissRequest = { showClearConfirm = false },
       containerColor = dialogContainer,
@@ -1613,6 +1747,9 @@ fun EditLyricsScreen(
         TextButton(
           onClick = {
             showClearConfirm = false
+            skipDraftSaveOnDispose.set(true)
+            resolvedDraftStore?.clearDraft(track.id)
+            undoStack = emptyList()
             onClear(track)
             onBack()
           },
@@ -1629,147 +1766,379 @@ fun EditLyricsScreen(
     )
   }
 
-  Column(
-    modifier = Modifier
-      .fillMaxSize()
-      .navigationBarsPadding()
-      .imePadding()
-      .testTag("edit_lyrics_root_${glass.themeMode.wireName}"),
-  ) {
-    GlassAppBar(
-      title = strings.editLyrics,
-      subtitle = track?.displayTitle,
-      showBack = true,
-      onBackClick = onBack,
-      actions = {
-        if (track != null) {
-          IconButton(
-            onClick = { showClearConfirm = true },
-            modifier = Modifier.size(48.dp).testTag("edit_lyrics_clear_btn"),
+  if (showDiscardConfirm && track != null) {
+    AlertDialog(
+      onDismissRequest = { showDiscardConfirm = false },
+      containerColor = dialogContainer,
+      titleContentColor = glass.textPrimary,
+      textContentColor = glass.textSecondary,
+      title = { Text(discardDialogTitle, fontWeight = FontWeight.Bold) },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(discardDialogMessage)
+          TextButton(
+            onClick = {
+              showDiscardConfirm = false
+              resolvedDraftStore?.clearDraft(track.id)
+              undoStack = emptyList()
+              hasUserEdited = false
+              fieldValue = TextFieldValue(
+                text = baseRawText,
+                selection = TextRange(baseRawText.length),
+              )
+            },
+            modifier = Modifier
+              .align(Alignment.Start)
+              .heightIn(min = 48.dp)
+              .testTag("confirm_discard_draft_revert_btn"),
           ) {
-            Icon(Icons.Rounded.Delete, contentDescription = strings.clearLyrics, tint = glass.textPrimary)
+            Text(discardRevertLabel, color = accent, fontWeight = FontWeight.SemiBold)
           }
         }
       },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            showDiscardConfirm = false
+            skipDraftSaveOnDispose.set(true)
+            resolvedDraftStore?.clearDraft(track.id)
+            undoStack = emptyList()
+            hasUserEdited = false
+            onBack()
+          },
+          modifier = Modifier.testTag("confirm_discard_draft_exit_btn"),
+        ) {
+          Text(discardExitLabel, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showDiscardConfirm = false }) {
+          Text(strings.cancel, color = glass.textPrimary)
+        }
+      },
     )
+  }
 
-    if (track == null) {
-      Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Text(strings.noTracksFound, color = glass.textPrimary)
-      }
-      return
+  val liveMiniClockEnabled = playbackState?.currentTrack != null && onPlayPause != null
+  var liveClockPositionMs by remember(playbackState?.currentTrack?.id) {
+    mutableLongStateOf(playbackState?.positionMs ?: currentPositionMs)
+  }
+  LaunchedEffect(
+    playbackState?.currentTrack?.id,
+    playbackState?.playing,
+    playbackState?.positionMs,
+    getCurrentPositionMs,
+  ) {
+    val activeTrackId = playbackState?.currentTrack?.id
+    val readsEditorTrack = activeTrackId != null && activeTrackId == track?.id && getCurrentPositionMs != null
+    liveClockPositionMs = if (readsEditorTrack) {
+      getCurrentPositionMs!!.invoke().coerceAtLeast(0L)
+    } else {
+      (playbackState?.positionMs ?: currentPositionMs).coerceAtLeast(0L)
     }
+    if (playbackState?.playing == true && readsEditorTrack) {
+      while (true) {
+        delay(250L)
+        liveClockPositionMs = getCurrentPositionMs!!.invoke().coerceAtLeast(0L)
+      }
+    }
+  }
 
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .testTag("edit_lyrics_root_${glass.themeMode.wireName}"),
+  ) {
     Column(
       modifier = Modifier
         .weight(1f)
-        .padding(horizontal = 16.dp, vertical = 10.dp),
+        .padding(bottom = netImePaddingDp),
     ) {
-      // Pro Lyrics Editor Toolbar: Format badge + line count + [mm:ss.xx] timestamp insertion
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Surface(
-            shape = RoundedCornerShape(50),
-            color = accent.copy(alpha = 0.14f),
-            border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
-          ) {
-            Text(
-              text = if (hasSyncedFormat) strings.lyricsSyncedBadge else strings.lyricsPlainBadge,
-              style = MaterialTheme.typography.labelSmall,
-              fontWeight = FontWeight.SemiBold,
-              color = accent,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            )
+      GlassAppBar(
+        title = strings.editLyrics,
+        subtitle = track?.displayTitle,
+        showBack = true,
+        onBackClick = onBack,
+        actions = {
+          if (track != null) {
+            IconButton(
+              onClick = { showClearConfirm = true },
+              modifier = Modifier.size(48.dp).testTag("edit_lyrics_clear_btn"),
+            ) {
+              Icon(Icons.Rounded.Delete, contentDescription = strings.clearLyrics, tint = glass.textPrimary)
+            }
           }
-          Text(
-            text = String.format(Locale.US, strings.lyricsLineCountFmt, nonEmptyLineCount),
-            style = MaterialTheme.typography.labelMedium,
-            color = glass.textSecondary,
-          )
-        }
+        },
+      )
 
-        Surface(
-          shape = RoundedCornerShape(50),
-          color = glass.pillFill,
-          border = BorderStroke(1.dp, glass.cardBorder),
-          onClick = {
-            val tag = formatLrcTimestampTag(currentPositionMs)
-            val txt = fieldValue.text
-            val cursor = fieldValue.selection.start.coerceIn(0, txt.length)
-            val lineStart = (txt.lastIndexOf('\n', startIndex = (cursor - 1).coerceAtLeast(0)) + 1)
-              .coerceIn(0, txt.length)
-            val insertion = if (lineStart == 0 && txt.isEmpty()) "$tag " else "$tag "
-            val newText = txt.substring(0, lineStart) + insertion + txt.substring(lineStart)
-            val nextCursor = (lineStart + insertion.length).coerceAtMost(newText.length)
-            fieldValue = TextFieldValue(
-              text = newText,
-              selection = TextRange(nextCursor),
-            )
-          },
-          modifier = Modifier.testTag("edit_lyrics_insert_ts_btn"),
+      if (track == null) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+          Text(strings.noTracksFound, color = glass.textPrimary)
+        }
+        return@Column
+      }
+
+      Column(
+        modifier = Modifier
+          .weight(1f)
+          .padding(horizontal = 16.dp, vertical = 8.dp),
+      ) {
+        // Pro Lyrics Editor Toolbar: Format badge + line count + Undo + [mm:ss.xx] timestamp insertion
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
         ) {
           Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            Icon(
-              imageVector = Icons.Rounded.Schedule,
-              contentDescription = null,
-              tint = accent,
-              modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.width(6.dp))
+            Surface(
+              shape = RoundedCornerShape(50),
+              color = accent.copy(alpha = 0.14f),
+              border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+            ) {
+              Text(
+                text = if (hasSyncedFormat) strings.lyricsSyncedBadge else strings.lyricsPlainBadge,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+              )
+            }
             Text(
-              text = strings.lyricsInsertTimestamp,
+              text = String.format(Locale.US, strings.lyricsLineCountFmt, nonEmptyLineCount),
               style = MaterialTheme.typography.labelMedium,
-              fontWeight = FontWeight.SemiBold,
-              color = glass.textPrimary,
+              color = glass.textSecondary,
             )
           }
+
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            IconButton(
+              onClick = {
+                val previousText = undoStack.lastOrNull() ?: return@IconButton
+                val nextUndo = undoStack.dropLast(1)
+                undoStack = nextUndo
+                hasUserEdited = previousText != baseRawText
+                fieldValue = TextFieldValue(
+                  text = previousText,
+                  selection = TextRange(previousText.length),
+                )
+                persistDraft(previousText, nextUndo)
+              },
+              enabled = undoStack.isNotEmpty(),
+              modifier = Modifier
+                .size(48.dp)
+                .testTag("edit_lyrics_undo_btn"),
+            ) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Rounded.Undo,
+                contentDescription = undoLabel,
+                tint = if (undoStack.isNotEmpty()) glass.textPrimary else glass.textSecondary.copy(alpha = 0.4f),
+                modifier = Modifier.size(20.dp),
+              )
+            }
+
+            Surface(
+              shape = RoundedCornerShape(50),
+              color = glass.pillFill,
+              border = BorderStroke(1.dp, glass.cardBorder),
+              onClick = {
+                val livePosMs = (getCurrentPositionMs?.invoke() ?: currentPositionMs).coerceAtLeast(0L)
+                val nextUndo = pushUndoSnapshot(fieldValue.text)
+                val updated = VerseEditorDraftStore.applyTimestampToCurrentLine(fieldValue, livePosMs)
+                undoStack = nextUndo
+                hasUserEdited = true
+                fieldValue = updated
+                persistDraft(updated.text, nextUndo)
+              },
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("edit_lyrics_insert_ts_btn"),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Schedule,
+                  contentDescription = null,
+                  tint = accent,
+                  modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                  text = strings.lyricsInsertTimestamp,
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  color = glass.textPrimary,
+                )
+              }
+            }
+          }
+        }
+
+        // Unsaved local draft status strip with explicit Discard action
+        AnimatedVisibility(
+          visible = hasUnsavedChanges,
+          enter = fadeIn(),
+          exit = fadeOut(),
+        ) {
+          Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = accent.copy(alpha = 0.10f),
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.25f)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(bottom = 8.dp)
+              .testTag("edit_lyrics_draft_banner"),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text(
+                text = unsavedDraftLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              TextButton(
+                onClick = { showDiscardConfirm = true },
+                modifier = Modifier
+                  .heightIn(min = 48.dp)
+                  .testTag("edit_lyrics_discard_btn"),
+              ) {
+                Text(
+                  text = discardLabel,
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.error,
+                )
+              }
+            }
+          }
+        }
+
+        OutlinedTextField(
+          value = fieldValue,
+          onValueChange = { nextValue ->
+            if (nextValue.text != fieldValue.text) {
+              val nextUndo = pushUndoSnapshot(fieldValue.text)
+              undoStack = nextUndo
+              hasUserEdited = true
+              fieldValue = nextValue
+              persistDraft(nextValue.text, nextUndo)
+            } else {
+              fieldValue = nextValue
+            }
+          },
+          label = { Text("[00:12.50] ... / Plain text") },
+          colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = glass.cardFill,
+            unfocusedContainerColor = glass.cardFill,
+            focusedTextColor = glass.textPrimary,
+            unfocusedTextColor = glass.textPrimary,
+            focusedBorderColor = accent,
+            unfocusedBorderColor = glass.cardBorder,
+          ),
+          modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
+            .testTag("edit_lyrics_field"),
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        Button(
+          onClick = {
+            skipDraftSaveOnDispose.set(true)
+            resolvedDraftStore?.clearDraft(track.id)
+            undoStack = emptyList()
+            hasUserEdited = false
+            onSave(track, fieldValue.text)
+            onBack()
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = accent),
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("edit_lyrics_save_btn"),
+        ) {
+          Text(strings.save, fontWeight = FontWeight.Bold)
         }
       }
+    }
 
-      OutlinedTextField(
-        value = fieldValue,
-        onValueChange = { fieldValue = it },
-        label = { Text("[00:12.50] ... / Plain text") },
-        colors = OutlinedTextFieldDefaults.colors(
-          focusedContainerColor = glass.cardFill,
-          unfocusedContainerColor = glass.cardFill,
-          focusedTextColor = glass.textPrimary,
-          unfocusedTextColor = glass.textPrimary,
-          focusedBorderColor = accent,
-          unfocusedBorderColor = glass.cardBorder,
-        ),
-        modifier = Modifier
-          .weight(1f)
-          .fillMaxWidth()
-          .testTag("edit_lyrics_field"),
-      )
+    // Pinned MiniPlayer dock (stays anchored beneath IME-lifted content, matching HomeScreen)
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .onSizeChanged { bottomBarHeightPx = it.height },
+    ) {
+      if (liveMiniClockEnabled && playbackState != null && onPlayPause != null) {
+        val totalDurationMs = playbackState.durationMs.coerceAtLeast(0L)
+        val clampedPosMs = if (totalDurationMs > 0L) {
+          liveClockPositionMs.coerceIn(0L, totalDurationMs)
+        } else {
+          liveClockPositionMs.coerceAtLeast(0L)
+        }
+        val effectivePlaybackState = if (clampedPosMs != playbackState.positionMs) {
+          playbackState.copy(positionMs = clampedPosMs)
+        } else {
+          playbackState
+        }
 
-      Spacer(Modifier.height(14.dp))
-
-      Button(
-        onClick = {
-          onSave(track, fieldValue.text)
-          onBack()
-        },
-        colors = ButtonDefaults.buttonColors(containerColor = accent),
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(50.dp)
-          .testTag("edit_lyrics_save_btn"),
-      ) {
-        Text(strings.save, fontWeight = FontWeight.Bold)
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .padding(bottom = 4.dp)
+            .navigationBarsPadding(),
+        ) {
+          CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 2.dp)
+                .testTag("edit_lyrics_playback_time"),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = VerseEditorDraftStore.formatClock(clampedPosMs),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+              )
+              Text(
+                text = VerseEditorDraftStore.formatClock(totalDurationMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = glass.textSecondary,
+              )
+            }
+          }
+          MiniPlayer(
+            playbackState = effectivePlaybackState,
+            onOpenPlayer = { onOpenPlayer?.invoke() },
+            onPlayPause = onPlayPause,
+            onNext = { onNext?.invoke() },
+            onPrevious = { onPrevious?.invoke() },
+          )
+        }
+      } else {
+        Spacer(Modifier.navigationBarsPadding())
       }
     }
   }

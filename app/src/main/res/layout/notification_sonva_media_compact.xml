@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/sonva_notif_compact_root"
+    android:layout_width="match_parent"
+    android:layout_height="64dp"
+    android:layoutDirection="locale"
+    android:clipChildren="true">
+
+    <!-- Full-bleed album art background with dark gradient scrim -->
+    <ImageView
+        android:id="@+id/notif_bg_art"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="centerCrop"
+        android:importantForAccessibility="no" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="14dp"
+        android:paddingEnd="10dp">
+
+        <!-- Track title and artist (no separate thumbnail box) -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="10dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/notif_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:shadowColor="#B3000000"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="4"
+                android:textAlignment="viewStart"
+                android:textColor="#FFFFFFFF"
+                android:textDirection="anyRtl"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/notif_artist"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:shadowColor="#99000000"
+                android:shadowDx="0"
+                android:shadowDy="1"
+                android:shadowRadius="3"
+                android:textAlignment="viewStart"
+                android:textColor="#D9E1F0"
+                android:textDirection="anyRtl"
+                android:textSize="11.5sp" />
+        </LinearLayout>
+
+        <!-- Transport cluster stays LTR: Prev - Play/Pause - Next -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:layoutDirection="ltr"
+            android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@+id/notif_btn_prev"
+                android:layout_width="36dp"
+                android:layout_height="38dp"
+                android:background="@android:color/transparent"
+                android:padding="7dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_sonva_notif_prev"
+                android:tint="#F0FFFFFF" />
+
+            <FrameLayout
+                android:id="@+id/notif_btn_play_pause_container"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginStart="2dp"
+                android:layout_marginEnd="2dp">
+
+                <ImageView
+                    android:id="@+id/notif_play_pause_bg"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:layout_gravity="center"
+                    android:scaleType="fitCenter"
+                    android:importantForAccessibility="no" />
+
+                <ImageButton
+                    android:id="@+id/notif_btn_play_pause"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:layout_gravity="center"
+                    android:background="@android:color/transparent"
+                    android:padding="9dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_sonva_notif_play" />
+            </FrameLayout>
+
+            <ImageButton
+                android:id="@+id/notif_btn_next"
+                android:layout_width="36dp"
+                android:layout_height="38dp"
+                android:background="@android:color/transparent"
+                android:padding="7dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_sonva_notif_next"
+                android:tint="#F0FFFFFF" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

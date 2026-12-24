@@ -36,6 +36,8 @@ data class BackupData(
   val presets: List<BackupPreset>,
   val settings: PegelSettings,
   val devices: List<BackupDevice>,
+  val workingState: SoundState? = null,
+  val activeProfileName: String? = null,
 )
 
 /**
@@ -55,6 +57,8 @@ object BackupCodec {
     presets: List<Preset>,
     settings: PegelSettings,
     devices: List<PegelSavedDevice>,
+    workingState: SoundState? = null,
+    activeProfileName: String? = null,
   ): String {
     val namesById = profiles.associate { it.id to it.name }
     val root = JSONObject().apply {
@@ -130,6 +134,12 @@ object BackupCodec {
           }
         },
       )
+      if (workingState != null) {
+        put("sonva_working_state", SoundStateJson.toJson(workingState.normalized()))
+      }
+      if (!activeProfileName.isNullOrBlank()) {
+        put("sonva_active_profile_name", activeProfileName)
+      }
     }
     return root.toString(2)
   }
@@ -196,7 +206,18 @@ object BackupCodec {
         suggestion = suggestion,
       )
     }
-    return Result.success(BackupData(profiles, presets, settings, devices))
+    val workingState = root.optJSONObject("sonva_working_state")?.let(SoundStateJson::fromJson)?.normalized()
+    val activeProfileName = text(root, "sonva_active_profile_name")
+    return Result.success(
+      BackupData(
+        profiles = profiles,
+        presets = presets,
+        settings = settings,
+        devices = devices,
+        workingState = workingState,
+        activeProfileName = activeProfileName,
+      )
+    )
   }
 
   fun encodeProfile(profile: PegelProfile): String = JSONObject().apply {

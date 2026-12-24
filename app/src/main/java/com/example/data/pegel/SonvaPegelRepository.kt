@@ -401,8 +401,16 @@ class SonvaPegelRepository(
     val profiles = db.profiles().all().map { it.toDomain() }
     val presets = db.presets().all().map { it.toDomain() }
     val devices = db.devices().all().map { it.toDomain() }
-    val settings = store.readSnapshot().settings
-    return BackupCodec.encode(profiles, presets, settings, devices)
+    val snap = store.readSnapshot()
+    val activeProfileName = snap.activeProfileId?.let { id -> profiles.firstOrNull { it.id == id }?.name }
+    return BackupCodec.encode(
+      profiles = profiles,
+      presets = presets,
+      settings = snap.settings,
+      devices = devices,
+      workingState = snap.working,
+      activeProfileName = activeProfileName,
+    )
   }
 
   data class PegelRollbackSnapshot(
@@ -444,12 +452,12 @@ class SonvaPegelRepository(
 
   suspend fun importAll(data: BackupData) = lock.withLock {
     val currentSettings = store.readSnapshot().settings
+    val idsByName = mutableMapOf<String, Long>()
     db.withTransaction {
       db.devices().clear()
       db.profiles().clear()
       db.presets().clear()
 
-      val idsByName = mutableMapOf<String, Long>()
       data.profiles.forEach { p ->
         val cleanName = cleanName(p.name) ?: return@forEach
         if (!idsByName.containsKey(cleanName.lowercase())) {
@@ -488,8 +496,106 @@ class SonvaPegelRepository(
       }
     }
     store.writeSettings(data.settings.copy(enabled = currentSettings.enabled))
-    store.writeWorking(SoundState(), null)
+    val restoredActiveId = data.activeProfileName?.lowercase()?.let(idsByName::get)
+    val restoredWorking = data.workingState?.normalized() ?: SoundState()
+    store.writeWorking(restoredWorking, restoredActiveId)
     store.writeLastDeviceKey(null)
+  }
+
+  /**
+   * Restores only Equalizer data (EQ bands, bass/loudness/virtualizer knobs, profiles,
+   * custom presets, saved devices, and EQ tuning) without altering Audio section settings
+   * (master volume, balance, reverb, session policy, display toggles).
+   */
+  suspend fun importEqualizerOnly(data: BackupData) = lock.withLock {
+    val snap = store.readSnapshot()
+    val idsByName = mutableMapOf<String, Long>()
+    db.withTransaction {
+      db.devices().clear()
+      db.profiles().clear()
+      db.presets().clear()
+
+      data.profiles.forEach { p ->
+        val cleanName = cleanName(p.name) ?: return@forEach
+        if (!idsByName.containsKey(cleanName.lowercase())) {
+          val id = db.profiles().insert(
+            ProfileEntity(
+              name = cleanName,
+              stateJson = SoundStateJson.encode(p.state.normalized()),
+              updatedAt = p.updatedAt,
+            )
+          )
+          idsByName[cleanName.lowercase()] = id
+        }
+      }
+
+      val seenPresets = mutableSetOf<String>()
+      data.presets.forEach { preset ->
+        val cleanName = cleanName(preset.name) ?: return@forEach
+        if (seenPresets.add(cleanName.lowercase())) {
+          val cleanGains = SoundState(gainsDb = preset.gainsDb).normalized().gainsDb
+          db.presets().insert(PresetEntity(name = cleanName, gainsJson = encodeGainsJson(cleanGains)))
+        }
+      }
+
+      data.devices.forEach { d ->
+        val profileId = d.profileName?.lowercase()?.let(idsByName::get)
+        db.devices().upsert(
+          DeviceEntity(
+            key = d.key,
+            label = d.label,
+            profileId = profileId,
+            lastSeen = d.lastSeen,
+            type = d.type,
+            suggestion = d.suggestion,
+          )
+        )
+      }
+    }
+    val mergedSettings = snap.settings.copy(tuning = data.settings.tuning).normalized()
+    store.writeSettings(mergedSettings)
+    val incoming = data.workingState?.normalized()
+    val mergedWorking = if (incoming != null) {
+      snap.working.copy(
+        eqOn = incoming.eqOn,
+        gainsDb = incoming.gainsDb,
+        presetId = incoming.presetId,
+        bassOn = incoming.bassOn,
+        bassStrength = incoming.bassStrength,
+        loudnessOn = incoming.loudnessOn,
+        loudnessStrength = incoming.loudnessStrength,
+        virtualizerOn = incoming.virtualizerOn,
+        virtualizerStrength = incoming.virtualizerStrength,
+      ).normalized()
+    } else {
+      snap.working
+    }
+    val restoredActiveId = data.activeProfileName?.lowercase()?.let(idsByName::get) ?: snap.activeProfileId
+    store.writeWorking(mergedWorking, restoredActiveId)
+  }
+
+  /**
+   * Restores only Audio section settings (master volume, balance, reverb, session policy,
+   * frame duration, and visibility toggles) without altering EQ bands, profiles, or presets.
+   */
+  suspend fun importAudioOnly(data: BackupData) = lock.withLock {
+    val snap = store.readSnapshot()
+    val mergedSettings = snap.settings.copy(
+      sessionPolicy = data.settings.sessionPolicy,
+      showReverb = data.settings.showReverb,
+      showBalance = data.settings.showBalance,
+      frameDurationMs = data.settings.frameDurationMs,
+      masterVolumePercent = data.settings.masterVolumePercent,
+    ).normalized()
+    store.writeSettings(mergedSettings)
+    val incoming = data.workingState?.normalized()
+    if (incoming != null) {
+      val mergedWorking = snap.working.copy(
+        reverb = incoming.reverb,
+        balance = incoming.balance,
+      ).normalized()
+      store.writeWorking(mergedWorking, snap.activeProfileId)
+    }
   }
 
   suspend fun profileText(profileId: Long): String? =

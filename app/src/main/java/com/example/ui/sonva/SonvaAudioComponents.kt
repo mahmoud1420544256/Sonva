@@ -1758,7 +1758,6 @@ fun SonvaSlideDrawerOverlay(
           val icon: ImageVector = when (item) {
             SonvaDrawerItem.PROFILES -> Icons.Outlined.AccountCircle
             SonvaDrawerItem.PEGEL_AUDIO_SETTINGS -> Icons.Outlined.Tune
-            SonvaDrawerItem.BACKUP_RESTORE -> Icons.Outlined.Storage
             SonvaDrawerItem.HELP_ABOUT -> Icons.Outlined.Info
           }
           val label = strings.drawerLabel(item)
