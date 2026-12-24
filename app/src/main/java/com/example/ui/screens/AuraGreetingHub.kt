@@ -1,18 +1,15 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +17,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -79,17 +78,29 @@ import com.example.ui.i18n.auraHub
 import com.example.ui.theme.LocalSonvaGlass
 import java.util.Locale
 
+private enum class AuraHubSlotState {
+  GREETING,
+  AURA_EXPRESSION,
+  HUB_INDICATOR,
+}
+
 /**
  * Aura-owned greeting region inside [com.example.ui.components.SonvaBrandHeader] on HomeScreen.
  *
- * - When idle (no active [hubItems], dropdown closed, and no transient reaction): Aura is
- *   completely hidden (unmounted via [AnimatedVisibility], zero active animations) and the
- *   personal greeting (`header_greeting_text`) remains alone and clickable to open the dropdown.
- * - When an active event or interaction calls for Aura: Aura smoothly appears centered directly
- *   above the personal greeting (or inside the compact `aura_hub_indicator` pill when validated
- *   suggestions exist) using the expression resolved by [expressionController].
- * - When the interaction ends and no events remain: Aura disappears smoothly and leaves the
- *   personal greeting alone.
+ * Uses ONE shared fixed-height (`48.dp`) slot so the personal greeting and Aura NEVER appear
+ * at the same time and swapping between them never causes any layout jump:
+ * - [AuraHubSlotState.GREETING]: Idle state — personal greeting alone; Aura is completely unmounted.
+ * - [AuraHubSlotState.AURA_EXPRESSION]: Active non-list event or empty dropdown open — greeting is
+ *   temporarily hidden and Aura occupies the exact same position with the event's expression.
+ * - [AuraHubSlotState.HUB_INDICATOR]: Active validated suggestions — frameless floating Aura robot
+ *   alone with a subtle corner count dot (no name text on Home); name appears inside the dropdown.
+ *
+ * Suggestion consumption:
+ * - Selecting a card launches playback and removes ONLY that card once playback starts successfully.
+ * - The suggestions dropdown remains open so remaining cards stay accessible in their original order.
+ * - When returning from the music or video player (`playbackReturnTick`): if the last card was
+ *   consumed and no new suggestions arrived, the dropdown closes smoothly back to Home; if new
+ *   suggestions appeared during playback, the dropdown remains open displaying them.
  */
 @Composable
 internal fun RowScope.AuraGreetingHub(
@@ -100,6 +111,8 @@ internal fun RowScope.AuraGreetingHub(
   onDropdownOpened: (List<AuraHubItem>) -> Unit,
   onDropdownDismissedWithoutAction: (List<AuraHubItem>) -> Unit,
   onOpenAuraProfile: () -> Unit,
+  onAcceptItemWithResult: ((AuraHubItem) -> Boolean)? = null,
+  playbackReturnTick: Int = 0,
   expressionController: AuraExpressionController = rememberAuraExpressionController(),
 ) {
   val strings = LocalSonvaStrings.current
@@ -107,21 +120,44 @@ internal fun RowScope.AuraGreetingHub(
   val accent = MaterialTheme.colorScheme.primary
   var expanded by remember { mutableStateOf(false) }
   var actedDuringOpen by remember { mutableStateOf(false) }
+  var awaitingReturnFromPlayback by remember { mutableStateOf(false) }
+  var consumedKeys by remember { mutableStateOf(emptySet<String>()) }
   var auraInteractionTrigger by remember { mutableIntStateOf(0) }
 
-  LaunchedEffect(hubItems.isEmpty()) {
-    if (hubItems.isEmpty() && expanded) {
+  val visibleHubItems = remember(hubItems, consumedKeys) {
+    hubItems.filterNot { it.key in consumedKeys }
+  }
+
+  val hasSuggestions = visibleHubItems.isNotEmpty()
+
+  LaunchedEffect(visibleHubItems, expanded) {
+    expressionController.syncContext(hubItems = visibleHubItems, dropdownExpanded = expanded)
+  }
+
+  // Close empty dropdown automatically ONLY when not awaiting return from a launched playback.
+  LaunchedEffect(visibleHubItems.isEmpty(), awaitingReturnFromPlayback) {
+    if (visibleHubItems.isEmpty() && expanded && !awaitingReturnFromPlayback && actedDuringOpen) {
       expanded = false
     }
   }
 
-  LaunchedEffect(hubItems, expanded) {
-    expressionController.syncContext(hubItems = hubItems, dropdownExpanded = expanded)
+  // Handle explicit return from music or video player after consuming a suggestion card.
+  LaunchedEffect(playbackReturnTick) {
+    if (playbackReturnTick > 0 && awaitingReturnFromPlayback) {
+      awaitingReturnFromPlayback = false
+      if (visibleHubItems.isEmpty()) {
+        expanded = false
+        expressionController.clearTransient()
+      }
+    }
   }
 
-  val hasSuggestions = hubItems.isNotEmpty()
   val activeExpression = expressionController.currentExpression
-  val showVerticalAura = !hasSuggestions && expressionController.isPresent
+  val slotState = when {
+    hasSuggestions -> AuraHubSlotState.HUB_INDICATOR
+    expressionController.isPresent -> AuraHubSlotState.AURA_EXPRESSION
+    else -> AuraHubSlotState.GREETING
+  }
 
   val toggleDropdown: () -> Unit = {
     auraInteractionTrigger++
@@ -129,60 +165,40 @@ internal fun RowScope.AuraGreetingHub(
     expanded = next
     if (next) {
       actedDuringOpen = false
+      awaitingReturnFromPlayback = false
       expressionController.trigger(AuraAppEvent.DropdownOpened, durationMsOverride = 0L)
       if (hasSuggestions) {
-        onDropdownOpened(hubItems)
+        onDropdownOpened(visibleHubItems)
       }
     } else {
+      awaitingReturnFromPlayback = false
       expressionController.clearTransient()
       if (!actedDuringOpen && hasSuggestions) {
-        onDropdownDismissedWithoutAction(hubItems)
+        onDropdownDismissedWithoutAction(visibleHubItems)
       }
     }
   }
 
   val contentLayoutDirection = if (strings.isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
 
+  // Single fixed-height shared slot — zero vertical jump when alternating between greeting & Aura.
   Box(
-    modifier = Modifier.weight(1f, fill = true),
-    contentAlignment = if (hasSuggestions) Alignment.CenterEnd else Alignment.Center,
+    modifier = Modifier
+      .weight(1f, fill = true)
+      .height(48.dp),
+    contentAlignment = Alignment.Center,
   ) {
     CompositionLocalProvider(LocalLayoutDirection provides contentLayoutDirection) {
       AnimatedContent(
-        targetState = hasSuggestions,
-        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(150)) },
-        label = "aura_greeting_hub_state",
-      ) { showIndicator ->
-        if (!showIndicator) {
-          Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = 4.dp),
-          ) {
-            AnimatedVisibility(
-              visible = showVerticalAura,
-              enter = fadeIn(tween(220)) +
-                scaleIn(initialScale = 0.72f, animationSpec = tween(240)) +
-                expandVertically(expandFrom = Alignment.Bottom, animationSpec = tween(220)),
-              exit = fadeOut(tween(180)) +
-                scaleOut(targetScale = 0.78f, animationSpec = tween(180)) +
-                shrinkVertically(shrinkTowards = Alignment.Bottom, animationSpec = tween(200)),
-            ) {
-              Box(
-                modifier = Modifier
-                  .minimumInteractiveComponentSize()
-                  .clip(CircleShape)
-                  .clickable(onClick = toggleDropdown)
-                  .testTag("aura_emoji_trigger"),
-                contentAlignment = Alignment.Center,
-              ) {
-                AuraAnimatedEmoji(
-                  size = 38.dp,
-                  expression = activeExpression,
-                  interactionTrigger = auraInteractionTrigger,
-                  contentDescription = strings.auraHub.headerTitle,
-                )
-              }
-            }
+        targetState = slotState,
+        transitionSpec = {
+          (fadeIn(tween(200)) togetherWith fadeOut(tween(160)))
+            .using(SizeTransform(clip = false))
+        },
+        label = "aura_greeting_single_slot",
+      ) { state ->
+        when (state) {
+          AuraHubSlotState.GREETING -> {
             if (!greetingText.isNullOrBlank()) {
               Text(
                 text = greetingText,
@@ -199,52 +215,69 @@ internal fun RowScope.AuraGreetingHub(
                   .padding(horizontal = 6.dp, vertical = 2.dp)
                   .testTag("header_greeting_text"),
               )
+            } else {
+              Box(modifier = Modifier.size(48.dp))
             }
           }
-        } else {
-          Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = accent.copy(alpha = 0.16f),
-            border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
-            modifier = Modifier
-              .minimumInteractiveComponentSize()
-              .clip(RoundedCornerShape(999.dp))
-              .clickable(onClick = toggleDropdown)
-              .testTag("aura_hub_indicator"),
-          ) {
-            Row(
-              modifier = Modifier.padding(start = 6.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(5.dp),
+
+          AuraHubSlotState.AURA_EXPRESSION -> {
+            Box(
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clickable(
+                  interactionSource = remember { MutableInteractionSource() },
+                  indication = null,
+                  onClick = toggleDropdown,
+                )
+                .testTag("aura_emoji_trigger"),
+              contentAlignment = Alignment.Center,
             ) {
               AuraAnimatedEmoji(
-                size = 30.dp,
+                size = 38.dp,
                 expression = activeExpression,
                 interactionTrigger = auraInteractionTrigger,
                 contentDescription = strings.auraHub.headerTitle,
               )
-              Text(
-                text = strings.auraHub.indicatorLabel,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = glass.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Box(
-                modifier = Modifier
-                  .size(18.dp)
-                  .clip(CircleShape)
-                  .background(accent),
-                contentAlignment = Alignment.Center,
-              ) {
-                Text(
-                  text = hubItems.size.coerceAtMost(9).toString(),
-                  style = MaterialTheme.typography.labelSmall,
-                  fontWeight = FontWeight.Bold,
-                  color = MaterialTheme.colorScheme.onPrimary,
-                  maxLines = 1,
+            }
+          }
+
+          AuraHubSlotState.HUB_INDICATOR -> {
+            // Frameless floating Aura robot only — no name, pill, card, border, or clip on Home.
+            // Aura's name is shown inside the dropdown menu header when opened.
+            Box(
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clickable(
+                  interactionSource = remember { MutableInteractionSource() },
+                  indication = null,
+                  onClick = toggleDropdown,
                 )
+                .testTag("aura_hub_indicator"),
+              contentAlignment = Alignment.Center,
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                AuraAnimatedEmoji(
+                  size = 38.dp,
+                  expression = activeExpression,
+                  interactionTrigger = auraInteractionTrigger,
+                  contentDescription = strings.auraHub.headerTitle,
+                )
+                Box(
+                  modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 6.dp, y = (-4).dp)
+                    .size(16.dp)
+                    .background(accent, CircleShape),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Text(
+                    text = visibleHubItems.size.coerceAtMost(9).toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    maxLines = 1,
+                  )
+                }
               }
             }
           }
@@ -256,9 +289,10 @@ internal fun RowScope.AuraGreetingHub(
       expanded = expanded,
       onDismissRequest = {
         expanded = false
+        awaitingReturnFromPlayback = false
         expressionController.clearTransient()
         if (!actedDuringOpen && hasSuggestions) {
-          onDropdownDismissedWithoutAction(hubItems)
+          onDropdownDismissedWithoutAction(visibleHubItems)
         }
       },
       offset = DpOffset(x = 0.dp, y = 4.dp),
@@ -298,9 +332,10 @@ internal fun RowScope.AuraGreetingHub(
         IconButton(
           onClick = {
             expanded = false
+            awaitingReturnFromPlayback = false
             expressionController.clearTransient()
             if (!actedDuringOpen && hasSuggestions) {
-              onDropdownDismissedWithoutAction(hubItems)
+              onDropdownDismissedWithoutAction(visibleHubItems)
             }
           },
           modifier = Modifier.testTag("aura_hub_close_btn"),
@@ -316,7 +351,7 @@ internal fun RowScope.AuraGreetingHub(
 
       HorizontalDivider(color = glass.cardBorder.copy(alpha = 0.6f))
 
-      if (hubItems.isEmpty()) {
+      if (visibleHubItems.isEmpty()) {
         Column(
           modifier = Modifier
             .fillMaxWidth()
@@ -345,7 +380,7 @@ internal fun RowScope.AuraGreetingHub(
           )
         }
       } else {
-        hubItems.forEachIndexed { index, item ->
+        visibleHubItems.forEachIndexed { index, item ->
           AuraHubDropdownRow(
             item = item,
             strings = strings,
@@ -353,18 +388,28 @@ internal fun RowScope.AuraGreetingHub(
             textPrimary = glass.textPrimary,
             textSecondary = glass.textSecondary,
             onPlay = {
-              actedDuringOpen = true
-              expanded = false
-              expressionController.trigger(AuraAppEvent.SuggestionAccepted)
-              onAcceptItem(item)
+              val started = if (onAcceptItemWithResult != null) {
+                onAcceptItemWithResult(item)
+              } else {
+                onAcceptItem(item)
+                true
+              }
+              if (started) {
+                actedDuringOpen = true
+                awaitingReturnFromPlayback = true
+                consumedKeys = consumedKeys + item.key
+                expressionController.trigger(AuraAppEvent.SuggestionAccepted)
+                // Keep dropdown open so remaining items stay visible and last-item return flow works.
+              }
             },
             onDismiss = {
               actedDuringOpen = true
+              consumedKeys = consumedKeys + item.key
               expressionController.trigger(AuraAppEvent.SuggestionDismissed)
               onDismissItem(item)
             },
           )
-          if (index < hubItems.lastIndex) {
+          if (index < visibleHubItems.lastIndex) {
             HorizontalDivider(
               color = glass.cardBorder.copy(alpha = 0.35f),
               modifier = Modifier.padding(horizontal = 14.dp),
@@ -385,6 +430,7 @@ internal fun RowScope.AuraGreetingHub(
           onClick = {
             actedDuringOpen = true
             expanded = false
+            awaitingReturnFromPlayback = false
             expressionController.clearTransient()
             onOpenAuraProfile()
           },

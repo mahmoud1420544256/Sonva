@@ -252,7 +252,7 @@ class AuraHubAndEchoIntegrationTest {
   }
 
   @Test
-  fun `Aura is hidden in idle empty state and appears when greeting opens empty suggestions dropdown`() {
+  fun `Aura is hidden in idle empty state and replaces greeting in exact same slot when opened`() {
     renderHome(userName = "محمود", hubItems = emptyList())
     composeRule.onNodeWithTag("header_greeting_text").assertIsDisplayed()
     assertTrue(
@@ -264,6 +264,11 @@ class AuraHubAndEchoIntegrationTest {
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("aura_hub_dropdown").assertIsDisplayed()
     composeRule.onNodeWithTag("aura_hub_empty_state").assertIsDisplayed()
+    // Strict mutual exclusion: greeting disappears while Aura is shown
+    assertTrue(
+      "Greeting must NOT be visible simultaneously with Aura",
+      composeRule.onAllNodesWithTag("header_greeting_text").fetchSemanticsNodes().isEmpty(),
+    )
     composeRule.onNodeWithTag("aura_animated_emoji", useUnmergedTree = true).assertIsDisplayed()
 
     composeRule.onNodeWithTag("aura_hub_close_btn").performClick()
@@ -273,73 +278,76 @@ class AuraHubAndEchoIntegrationTest {
       "Expected Aura hidden again after closing empty dropdown",
       composeRule.onAllNodesWithTag("aura_animated_emoji", useUnmergedTree = true).fetchSemanticsNodes().isEmpty(),
     )
+    composeRule.onNodeWithTag("header_greeting_text").assertIsDisplayed()
   }
 
-  private fun assertAuraStackedAboveGreeting(language: AppLanguage) {
+  private fun assertAuraReplacesGreetingInSameSlot(language: AppLanguage) {
     renderHome(userName = "Mahmoud", hubItems = emptyList(), language = language)
 
     // In idle state, only greeting is shown and Aura is completely absent
-    composeRule.onNodeWithTag("header_greeting_text").assertIsDisplayed()
+    val greetingBounds = composeRule.onNodeWithTag("header_greeting_text").getBoundsInRoot()
+    val settingsBefore = composeRule.onNodeWithTag("settings_button").getBoundsInRoot()
     assertTrue(
       "Expected Aura hidden when idle in $language",
       composeRule.onAllNodesWithTag("aura_animated_emoji", useUnmergedTree = true).fetchSemanticsNodes().isEmpty(),
     )
 
-    // Trigger interaction by tapping greeting so Aura appears above it
+    // Trigger interaction by tapping greeting so Aura replaces greeting in the exact same slot
     composeRule.onNodeWithTag("header_greeting_text").performClick()
     composeRule.waitForIdle()
 
+    assertTrue(
+      "Greeting and Aura must never appear simultaneously in $language",
+      composeRule.onAllNodesWithTag("header_greeting_text").fetchSemanticsNodes().isEmpty(),
+    )
+
     val auraTriggerNode = composeRule.onNodeWithTag("aura_emoji_trigger")
     val auraEmojiNode = composeRule.onNodeWithTag("aura_animated_emoji", useUnmergedTree = true)
-    val greetingNode = composeRule.onNodeWithTag("header_greeting_text")
-    val settingsNode = composeRule.onNodeWithTag("settings_button")
-
     val auraTriggerBounds = auraTriggerNode.getBoundsInRoot()
-    val auraEmojiBounds = auraEmojiNode.getBoundsInRoot()
-    val greetingBounds = greetingNode.getBoundsInRoot()
-    val settingsBounds = settingsNode.getBoundsInRoot()
+    val settingsAfter = composeRule.onNodeWithTag("settings_button").getBoundsInRoot()
     val density = ApplicationProvider.getApplicationContext<Context>().resources.displayMetrics.density
     val auraLayoutHeightDp = auraEmojiNode.fetchSemanticsNode().size.height / density
 
     // 1. Aura orb layout height remains unchanged (38.dp)
     assertTrue(
-      "Expected Aura layout height ~38dp in $language, got ${auraLayoutHeightDp}dp (bounds=$auraEmojiBounds)",
+      "Expected Aura layout height ~38dp in $language, got ${auraLayoutHeightDp}dp",
       abs(auraLayoutHeightDp - 38f) <= 2f,
     )
 
-    // 2. Greeting is strictly below Aura (never beside it)
-    assertTrue(
-      "Expected Aura ($auraTriggerBounds) above greeting ($greetingBounds) in $language",
-      auraTriggerBounds.bottom <= greetingBounds.top + 1.dp,
-    )
-
-    // 3. Aura and greeting are horizontally centered with each other
-    val auraCenterX = (auraTriggerBounds.left + auraTriggerBounds.right) / 2f
+    // 2. Aura occupies the exact same vertical & horizontal slot as greeting
     val greetingCenterX = (greetingBounds.left + greetingBounds.right) / 2f
+    val auraCenterX = (auraTriggerBounds.left + auraTriggerBounds.right) / 2f
     assertTrue(
-      "Expected Aura centerX ($auraCenterX) aligned with greeting centerX ($greetingCenterX) in $language (trigger=$auraTriggerBounds, greeting=$greetingBounds)",
+      "Expected Aura centerX ($auraCenterX) aligned with greeting centerX ($greetingCenterX) in $language",
       abs((auraCenterX - greetingCenterX).value) <= 2f,
     )
-
-    // 4. Settings button remains anchored to the right of Aura
+    val greetingCenterY = (greetingBounds.top + greetingBounds.bottom) / 2f
+    val auraCenterY = (auraTriggerBounds.top + auraTriggerBounds.bottom) / 2f
     assertTrue(
-      "Expected Settings ($settingsBounds) to the right of Aura ($auraTriggerBounds) in $language",
-      settingsBounds.left >= auraTriggerBounds.right,
+      "Expected Aura centerY ($auraCenterY) aligned with greeting centerY ($greetingCenterY) in $language",
+      abs((auraCenterY - greetingCenterY).value) <= 2f,
+    )
+
+    // 3. Settings button never jumps during alternation
+    assertTrue(
+      "Settings button moved during alternation in $language: before=$settingsBefore after=$settingsAfter",
+      abs((settingsBefore.top - settingsAfter.top).value) <= 1f &&
+        abs((settingsBefore.left - settingsAfter.left).value) <= 1f,
     )
   }
 
   @Test
-  fun `Aura is stacked vertically above personal greeting and centered in Arabic`() {
-    assertAuraStackedAboveGreeting(AppLanguage.AR)
+  fun `Aura replaces greeting in the exact same slot with zero layout jump in Arabic`() {
+    assertAuraReplacesGreetingInSameSlot(AppLanguage.AR)
   }
 
   @Test
-  fun `Aura is stacked vertically above personal greeting and centered in English`() {
-    assertAuraStackedAboveGreeting(AppLanguage.EN)
+  fun `Aura replaces greeting in the exact same slot with zero layout jump in English`() {
+    assertAuraReplacesGreetingInSameSlot(AppLanguage.EN)
   }
 
   @Test
-  fun `Clicking music or video hub items triggers direct playback and dismiss removes item`() {
+  fun `Clicking music or video hub items consumes only clicked item and keeps dropdown open`() {
     val t1 = track("t1", "Midnight Jazz")
     val v1 = video("v1", "Acoustic Session")
     val musicItem = AuraHubItem(
@@ -356,14 +364,14 @@ class AuraHubAndEchoIntegrationTest {
       videoRecommendation = AuraVideoRecommendation("video_rec_v1", "v1", "Acoustic Session", 3, 88, true),
       primaryTitle = v1.title,
     )
-    var accepted: AuraHubItem? = null
+    val acceptedKeys = mutableListOf<String>()
     var dismissed: AuraHubItem? = null
     renderHome(
       tracks = listOf(t1),
       videos = listOf(v1),
       hubItems = listOf(musicItem, videoItem),
       language = AppLanguage.EN,
-      onAcceptItem = { accepted = it },
+      onAcceptItem = { acceptedKeys.add(it.key) },
       onDismissItem = { dismissed = it },
     )
 
@@ -371,19 +379,16 @@ class AuraHubAndEchoIntegrationTest {
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("aura_hub_item_music_1").performClick()
     composeRule.waitForIdle()
-    assertEquals("music_1", accepted?.key)
+    assertEquals(listOf("music_1"), acceptedKeys)
+    assertTrue(composeRule.onAllNodesWithTag("aura_hub_item_music_1").fetchSemanticsNodes().isEmpty())
+    composeRule.onNodeWithTag("aura_hub_dropdown").assertIsDisplayed()
+    composeRule.onNodeWithTag("aura_hub_item_video_rec_v1").assertIsDisplayed()
 
-    composeRule.onNodeWithTag("aura_hub_indicator").performClick()
+    // Dismissing the remaining item triggers dismiss callback and removes it
+    composeRule.onNodeWithTag("aura_hub_dismiss_video_rec_v1").performClick()
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("aura_hub_item_video_rec_v1").performClick()
-    composeRule.waitForIdle()
-    assertEquals("video_rec_v1", accepted?.key)
-
-    composeRule.onNodeWithTag("aura_hub_indicator").performClick()
-    composeRule.waitForIdle()
-    composeRule.onNodeWithTag("aura_hub_dismiss_music_1").performClick()
-    composeRule.waitForIdle()
-    assertEquals("music_1", dismissed?.key)
+    assertEquals("video_rec_v1", dismissed?.key)
+    assertTrue(composeRule.onAllNodesWithTag("aura_hub_item_video_rec_v1").fetchSemanticsNodes().isEmpty())
   }
 
   @Test

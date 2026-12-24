@@ -1084,7 +1084,24 @@ fun SonvaRotaryKnob(
   val externalFraction = ((value - minValue) / (maxValue - minValue)).coerceIn(0f, 1f)
   var isDragging by remember { mutableStateOf(false) }
   var dragFraction by remember { mutableFloatStateOf(externalFraction) }
-  val fraction = if (isDragging) dragFraction else externalFraction
+  var settledTargetFraction by remember { mutableStateOf<Float?>(null) }
+
+  LaunchedEffect(externalFraction, settledTargetFraction, isDragging) {
+    val target = settledTargetFraction ?: return@LaunchedEffect
+    if (isDragging) return@LaunchedEffect
+    if (abs(externalFraction - target) <= 0.005f) {
+      settledTargetFraction = null
+    } else {
+      kotlinx.coroutines.delay(220L)
+      settledTargetFraction = null
+    }
+  }
+
+  val fraction = when {
+    isDragging -> dragFraction
+    settledTargetFraction != null -> settledTargetFraction ?: externalFraction
+    else -> externalFraction
+  }
   val currentAngle = startAngleDeg + fraction * sweepAngleDeg
 
   Box(
@@ -1097,34 +1114,47 @@ fun SonvaRotaryKnob(
         progressBarRangeInfo = ProgressBarRangeInfo(value.coerceIn(minValue, maxValue), minValue..maxValue)
         if (enabled) {
           setProgress { target ->
-            onChangeNow(target.coerceIn(minValue, maxValue))
+            val clamped = target.coerceIn(minValue, maxValue)
+            settledTargetFraction = ((clamped - minValue) / (maxValue - minValue)).coerceIn(0f, 1f)
+            onChangeNow(clamped)
             true
           }
         } else {
           disabled()
         }
       }
-      .pointerInput(enabled, minValue, maxValue, sweepAngleDeg) {
+      .pointerInput(enabled, minValue, maxValue, sweepAngleDeg, knobSize) {
         if (!enabled) return@pointerInput
         val travelPx = 200.dp.toPx().coerceAtLeast(120f)
-        val minRadiusPx = 24.dp.toPx().coerceAtLeast(24f)
-        val blendLowPx = 8.dp.toPx()
-        val blendSpanPx = 12.dp.toPx().coerceAtLeast(1f)
+        val knobRadiusPx = (knobSize.toPx() / 2f).coerceAtLeast(24f)
+        val outerRingMinR = knobRadiusPx * 0.62f
         val sweepRad = Math.toRadians(sweepAngleDeg.toDouble()).toFloat().coerceAtLeast(0.5f)
         val center = Offset(size.width / 2f, size.height / 2f)
         val captureSlop = viewConfiguration.touchSlop * 0.35f
+        val twoPi = (Math.PI * 2.0).toFloat()
+        val pi = Math.PI.toFloat()
+
         awaitEachGesture {
           val down = awaitFirstDown(requireUnconsumed = false)
           val startFrac = ((latestValue - minValue) / (maxValue - minValue)).coerceIn(0f, 1f)
           var localFrac = startFrac
           var activeDrag = false
+          var dragMode = 0 // 0 = undecided, 1 = circular, 2 = vertical, 3 = horizontal
           var accumDx = 0f
           var accumDy = 0f
+          var prevAngleRad = kotlin.math.atan2(
+            down.position.y - center.y,
+            down.position.x - center.x,
+          )
+          val startRelX = down.position.x - center.x
+          val startRelY = down.position.y - center.y
+          val startR = hypot(startRelX, startRelY)
 
           try {
             while (true) {
               val event = awaitPointerEvent(PointerEventPass.Initial)
-              val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
+              // Track strictly the initiating pointer so another finger touching another knob cannot hijack this knob.
+              val change = event.changes.firstOrNull { it.id == down.id } ?: break
               if (!change.pressed) {
                 if (activeDrag) {
                   change.consume()
@@ -1137,29 +1167,46 @@ fun SonvaRotaryKnob(
               if (!activeDrag && hypot(accumDx, accumDy) > captureSlop) {
                 activeDrag = true
                 isDragging = true
+                settledTargetFraction = null
                 dragFraction = startFrac
+                // Lock drag mode once per gesture so diagonal movement or center crossing never flips sign.
+                dragMode = if (startR >= outerRingMinR) {
+                  val ux = startRelX / startR
+                  val uy = startRelY / startR
+                  val radialComponent = abs(accumDx * ux + accumDy * uy)
+                  val tangentComponent = abs(-accumDx * uy + accumDy * ux)
+                  if (tangentComponent > radialComponent * 1.15f) 1
+                  else if (abs(accumDx) > abs(accumDy) * 1.35f) 3
+                  else 2
+                } else if (abs(accumDx) > abs(accumDy) * 1.35f) {
+                  3
+                } else {
+                  2
+                }
+                prevAngleRad = kotlin.math.atan2(
+                  change.position.y - center.y,
+                  change.position.x - center.x,
+                )
               }
               if (activeDrag && (delta.x != 0f || delta.y != 0f)) {
                 change.consume()
-                val relX = change.position.x - center.x
-                val relY = change.position.y - center.y
-                val r = hypot(relX, relY)
-                val effectiveR = max(r, minRadiusPx)
+                val rawDeltaFrac = when (dragMode) {
+                  1 -> {
+                    val curAngleRad = kotlin.math.atan2(
+                      change.position.y - center.y,
+                      change.position.x - center.x,
+                    )
+                    var dTheta = curAngleRad - prevAngleRad
+                    if (dTheta > pi) dTheta -= twoPi
+                    if (dTheta < -pi) dTheta += twoPi
+                    prevAngleRad = curAngleRad
+                    dTheta / sweepRad
+                  }
+                  3 -> delta.x / travelPx
+                  else -> -delta.y / travelPx
+                }
 
-                // Incremental signed angular delta via 2D cross-product (zero wrap-around jump)
-                val dThetaRad = (relX * delta.y - relY * delta.x) / (effectiveR * effectiveR)
-                val circularDeltaFrac = dThetaRad / sweepRad
-
-                // Smooth linear fallback only if finger sits inside the tiny center deadzone
-                val linearStepPx = if (abs(delta.y) >= abs(delta.x)) -delta.y else delta.x
-                val linearDeltaFrac = linearStepPx / travelPx
-
-                val circularWeight = ((r - blendLowPx) / blendSpanPx).coerceIn(0f, 1f)
-                val deltaFrac = (
-                  circularDeltaFrac * circularWeight +
-                    linearDeltaFrac * (1f - circularWeight)
-                  ).coerceIn(-0.12f, 0.12f)
-
+                val deltaFrac = rawDeltaFrac.coerceIn(-0.08f, 0.08f)
                 if (deltaFrac != 0f) {
                   localFrac = (localFrac + deltaFrac).coerceIn(0f, 1f)
                   dragFraction = localFrac
@@ -1168,6 +1215,7 @@ fun SonvaRotaryKnob(
               }
             }
           } finally {
+            settledTargetFraction = if (activeDrag) localFrac else null
             isDragging = false
           }
         }
@@ -1176,6 +1224,7 @@ fun SonvaRotaryKnob(
         if (!enabled || onDoubleTapReset == null) return@pointerInput
         detectTapGestures(
           onDoubleTap = {
+            settledTargetFraction = null
             isDragging = false
             onDoubleTapReset.invoke()
           },

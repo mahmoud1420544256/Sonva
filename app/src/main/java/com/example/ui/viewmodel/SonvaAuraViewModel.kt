@@ -78,6 +78,7 @@ class SonvaAuraViewModel internal constructor(
 
   private val _libraryTracks = MutableStateFlow<List<AudioTrack>>(emptyList())
   private val _domainContext = MutableStateFlow(AuraDomainContext())
+  private val _consumedHubItemKeys = MutableStateFlow<Set<String>>(emptySet())
 
   val learningEnabled: StateFlow<Boolean> = auraRepo.learningEnabledFlow
     .stateIn(viewModelScope, SharingStarted.Eagerly, true)
@@ -264,6 +265,7 @@ class SonvaAuraViewModel internal constructor(
     _libraryTracks,
     _domainContext,
     learningEnabled,
+    _consumedHubItemKeys,
   ) { values ->
     @Suppress("UNCHECKED_CAST")
     val discoveries = values[0] as List<NewAudioDiscoveryEntity>
@@ -274,6 +276,8 @@ class SonvaAuraViewModel internal constructor(
     val tracks = values[3] as List<AudioTrack>
     val domCtx = values[4] as AuraDomainContext
     val enabled = values[5] as Boolean
+    @Suppress("UNCHECKED_CAST")
+    val consumedKeys = values[6] as Set<String>
 
     AuraHubAssembler.assemble(
       discoveries = discoveries,
@@ -283,7 +287,7 @@ class SonvaAuraViewModel internal constructor(
       visibleVideos = domCtx.visibleVideos,
       hiddenVideoIds = domCtx.hiddenVideoIds,
       learningEnabled = enabled,
-    )
+    ).filterNot { it.key in consumedKeys }
   }
     .flowOn(Dispatchers.Default)
     .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -354,6 +358,7 @@ class SonvaAuraViewModel internal constructor(
     viewModelScope.launch {
       EchoAdaptivePrefs.reset(ctx)
       auraRepo.clearAllAuraData()
+      _consumedHubItemKeys.value = emptySet()
       _lastFeedbackKey.value = "cleared"
     }
   }
@@ -546,12 +551,24 @@ class SonvaAuraViewModel internal constructor(
   }
 
   /**
-   * Marks the selected new-audio track(s) as played immediately when launched directly from the hub.
+   * Records a hub item as consumed immediately after playback or action launch succeeded,
+   * preventing the consumed card from reappearing while keeping all remaining items intact.
+   */
+  fun consumeHubItem(item: AuraHubItem) {
+    _consumedHubItemKeys.value = _consumedHubItemKeys.value + item.key
+  }
+
+  /**
+   * Marks all selected new-audio track(s) as played immediately when launched directly from the hub.
    */
   fun markNewAudioHubPlayed(item: AuraHubItem) {
-    val primaryId = item.trackIds.firstOrNull() ?: return
+    val ids = item.trackIds.filter { it.isNotBlank() }.distinct()
+    if (ids.isEmpty()) return
+    _consumedHubItemKeys.value = _consumedHubItemKeys.value + item.key
     viewModelScope.launch {
-      auraRepo.markNewAudioPlayed(primaryId)
+      ids.forEach { trackId ->
+        auraRepo.markNewAudioPlayed(trackId)
+      }
       auraRepo.recordSuggestionFeedback(
         suggestionKey = item.key,
         kind = item.kind.name,

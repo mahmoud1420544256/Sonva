@@ -662,9 +662,9 @@ class AuraUnifiedIntegrationTest {
     composeRule.onNodeWithTag("aura_hub_item_video_rec_v1").performClick()
     composeRule.waitForIdle()
     assertEquals("v1", acceptedVideo?.id)
+    assertTrue(composeRule.onAllNodesWithTag("aura_hub_item_video_rec_v1").fetchSemanticsNodes().isEmpty())
+    composeRule.onNodeWithTag("aura_hub_dropdown").assertIsDisplayed()
 
-    composeRule.onNodeWithTag("aura_hub_indicator").performClick()
-    composeRule.waitForIdle()
     composeRule.onNodeWithTag("aura_hub_item_time_mix_EVENING").performClick()
     composeRule.waitForIdle()
     assertEquals("time_mix_EVENING", acceptedSuggestion?.key)

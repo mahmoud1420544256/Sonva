@@ -300,21 +300,22 @@ fun AuraAnimatedEmoji(
       .testTag("aura_animated_emoji"),
     contentAlignment = Alignment.Center,
   ) {
-    // Ambient halo following Aura's purple-blue-cyan rim palette (dimmed in APOLOGETIC, vivid in JOY/EXCITED).
+    // Ambient halo following Aura's purple-blue-cyan rim palette, feathered wide into the background.
     Canvas(modifier = Modifier.fillMaxSize()) {
-      val haloAlpha = (rimAlpha * 0.56f).coerceIn(0.04f, 0.72f)
+      val haloAlpha = (rimAlpha * 0.50f).coerceIn(0.04f, 0.64f)
+      val haloCenter = Offset(this.size.width * 0.55f, this.size.height * 0.50f)
+      val haloRadius = this.size.minDimension * 0.78f
       drawCircle(
         brush = Brush.radialGradient(
-          colors = listOf(
-            Color(0xFF8B3DFF).copy(alpha = haloAlpha * 0.72f),
-            glowColor.copy(alpha = haloAlpha * 0.58f),
-            Color.Transparent,
-          ),
-          center = Offset(this.size.width * 0.55f, this.size.height * 0.50f),
-          radius = this.size.minDimension * 0.62f,
+          0.0f to Color(0xFF8B3DFF).copy(alpha = haloAlpha * 0.65f),
+          0.42f to glowColor.copy(alpha = haloAlpha * 0.42f),
+          0.74f to glowColor.copy(alpha = haloAlpha * 0.14f),
+          1.0f to Color.Transparent,
+          center = haloCenter,
+          radius = haloRadius,
         ),
-        center = Offset(this.size.width * 0.55f, this.size.height * 0.50f),
-        radius = this.size.minDimension * 0.62f,
+        center = haloCenter,
+        radius = haloRadius,
       )
     }
 

@@ -26,6 +26,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,7 +78,6 @@ import com.example.ui.components.rememberMiniPlayerMorphState
 import com.example.ui.i18n.stringsFor
 import com.example.ui.navigation.ArtistDetailRoute
 import com.example.ui.navigation.AudioCutterRoute
-import com.example.ui.navigation.AuraPreviewLabRoute
 import com.example.ui.navigation.AuraRoute
 import com.example.ui.navigation.BackgroundEditorRoute
 import com.example.ui.navigation.EditLyricsRoute
@@ -105,7 +105,6 @@ import com.example.ui.navigation.resolveVideoForPlayerRoute
 import com.example.ui.screens.AppearanceLanguageSettingsScreen
 import com.example.ui.screens.ArtistDetailScreen
 import com.example.ui.screens.AudioCutterScreen
-import com.example.ui.screens.AuraPreviewLabScreen
 import com.example.ui.screens.AuraProfileScreen
 import com.example.ui.screens.BackgroundEditorScreen
 import com.example.ui.screens.BackupAboutSettingsScreen
@@ -338,6 +337,19 @@ fun SonvaApp(
   val isExpandedMusicPlayer = supportsMiniPlayerMorph &&
     !morphState.isHandoffCollapsing &&
     morphState.progress > 0.5f
+
+  val isOnHomeRoute = currentDest?.hasRoute<HomeRoute>() == true
+  var playbackReturnTick by remember { mutableIntStateOf(0) }
+  var wasInPlaybackScreen by remember { mutableStateOf(false) }
+  val inPlaybackScreenNow = isExpandedMusicPlayer || isVideoPlayerRoute
+  LaunchedEffect(inPlaybackScreenNow, isOnHomeRoute) {
+    if (inPlaybackScreenNow) {
+      wasInPlaybackScreen = true
+    } else if (wasInPlaybackScreen && isOnHomeRoute) {
+      wasInPlaybackScreen = false
+      playbackReturnTick++
+    }
+  }
 
   LaunchedEffect(morphState.isHandoffCollapsing, handoffDestinationSettled) {
     if (morphState.isHandoffCollapsing && handoffDestinationSettled) {
@@ -971,25 +983,48 @@ fun SonvaApp(
             auraHomeInsight = auraUnifiedInsights.homeInsight,
             auraVideoRecommendations = auraUnifiedInsights.videoRecommendations,
             auraHubItems = auraHubItems,
-            onAcceptAuraHubItem = { item ->
+            onAcceptAuraHubItemWithResult = { item ->
               when (item.kind) {
                 com.example.data.aura.AuraHubItemKind.NEW_AUDIO_ARRIVAL,
                 com.example.data.aura.AuraHubItemKind.NEW_AUDIO_REMINDER -> {
                   val trackById = allTracks.associateBy { it.id }
                   val queue = item.trackIds.mapNotNull { trackById[it] }
                   if (queue.isNotEmpty()) {
-                    auraVm.markNewAudioHubPlayed(item)
                     playerVm.playQueue(queue, 0, QueueSource.SMART_PLAYLIST)
+                    auraVm.markNewAudioHubPlayed(item)
+                    true
+                  } else {
+                    false
                   }
                 }
                 com.example.data.aura.AuraHubItemKind.AUDIO_SUGGESTION -> {
-                  item.suggestion?.let { suggestion ->
-                    auraVm.acceptSuggestion(
-                      suggestion = suggestion,
-                      onOpenArtist = { artistName ->
-                        navigateSingleTop(ArtistDetailRoute(artistName), false)
-                      },
-                    )
+                  val suggestion = item.suggestion
+                  if (suggestion != null) {
+                    val canLaunch = when (suggestion.kind) {
+                      com.example.data.aura.AuraSuggestionKind.SOUND_PROFILE_MATCH ->
+                        suggestion.targetProfileId != null
+                      com.example.data.aura.AuraSuggestionKind.ARTIST_FOCUS ->
+                        !suggestion.targetArtist.isNullOrBlank() ||
+                          suggestion.targetTrackIds.any { id -> allTracks.any { it.id == id } }
+                      com.example.data.aura.AuraSuggestionKind.CONTEXTUAL_TIME_MIX,
+                      com.example.data.aura.AuraSuggestionKind.EMERGING_TASTE_MIX,
+                      com.example.data.aura.AuraSuggestionKind.CONTROLLED_DISCOVERY ->
+                        suggestion.targetTrackIds.any { id -> allTracks.any { it.id == id } }
+                    }
+                    if (canLaunch) {
+                      auraVm.acceptSuggestion(
+                        suggestion = suggestion,
+                        onOpenArtist = { artistName ->
+                          navigateSingleTop(ArtistDetailRoute(artistName), false)
+                        },
+                      )
+                      auraVm.consumeHubItem(item)
+                      true
+                    } else {
+                      false
+                    }
+                  } else {
+                    false
                   }
                 }
                 com.example.data.aura.AuraHubItemKind.VIDEO_PICK -> {
@@ -997,10 +1032,15 @@ fun SonvaApp(
                   if (target != null) {
                     auraVm.recordDomainRecommendationAccepted(item.key, "VIDEO_PICK")
                     openVideoPlayer(target, videos, false)
+                    auraVm.consumeHubItem(item)
+                    true
+                  } else {
+                    false
                   }
                 }
               }
             },
+            playbackReturnTick = playbackReturnTick,
             onDismissAuraHubItem = auraVm::dismissHubItem,
             onAuraHubOpened = auraVm::onHubDropdownOpened,
             onAuraHubDismissedWithoutAction = auraVm::onHubDropdownDismissedWithoutAction,
@@ -1460,9 +1500,6 @@ fun SonvaApp(
             onOpenBackupAbout = {
               navigateSingleTop(SettingsBackupAboutRoute, currentDest?.hasRoute<SettingsBackupAboutRoute>() == true)
             },
-            onOpenAuraPreviewLab = {
-              navigateSingleTop(AuraPreviewLabRoute, currentDest?.hasRoute<AuraPreviewLabRoute>() == true)
-            },
             onBack = { navController.popBackStack() },
           )
         }
@@ -1604,12 +1641,6 @@ fun SonvaApp(
             onBack = { navController.popBackStack() },
             userName = userName,
             onSetUserName = { name -> scope.launch { libraryVm.prefs.setUserName(name) } },
-          )
-        }
-
-        composable<AuraPreviewLabRoute> {
-          AuraPreviewLabScreen(
-            onBack = { navController.popBackStack() },
           )
         }
       }
