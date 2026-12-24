@@ -77,6 +77,7 @@ import com.example.ui.components.rememberMiniPlayerMorphState
 import com.example.ui.i18n.stringsFor
 import com.example.ui.navigation.ArtistDetailRoute
 import com.example.ui.navigation.AudioCutterRoute
+import com.example.ui.navigation.AuraPreviewLabRoute
 import com.example.ui.navigation.AuraRoute
 import com.example.ui.navigation.BackgroundEditorRoute
 import com.example.ui.navigation.EditLyricsRoute
@@ -104,6 +105,7 @@ import com.example.ui.navigation.resolveVideoForPlayerRoute
 import com.example.ui.screens.AppearanceLanguageSettingsScreen
 import com.example.ui.screens.ArtistDetailScreen
 import com.example.ui.screens.AudioCutterScreen
+import com.example.ui.screens.AuraPreviewLabScreen
 import com.example.ui.screens.AuraProfileScreen
 import com.example.ui.screens.BackgroundEditorScreen
 import com.example.ui.screens.BackupAboutSettingsScreen
@@ -204,6 +206,7 @@ fun SonvaApp(
   val auraStats by auraVm.statsSnapshot.collectAsStateWithLifecycle()
   val auraSuggestions by auraVm.suggestions.collectAsStateWithLifecycle()
   val auraUnifiedInsights by auraVm.unifiedInsights.collectAsStateWithLifecycle()
+  val auraHubItems by auraVm.hubItems.collectAsStateWithLifecycle()
   val auraFeedbackKey by auraVm.lastFeedbackKey.collectAsStateWithLifecycle()
 
   // Live preview overrides during Welcome flow before saving
@@ -967,8 +970,42 @@ fun SonvaApp(
             onOpenAuraProfile = { navigateSingleTop(AuraRoute, currentDest?.hasRoute<AuraRoute>() == true) },
             auraHomeInsight = auraUnifiedInsights.homeInsight,
             auraVideoRecommendations = auraUnifiedInsights.videoRecommendations,
+            auraHubItems = auraHubItems,
+            onAcceptAuraHubItem = { item ->
+              when (item.kind) {
+                com.example.data.aura.AuraHubItemKind.NEW_AUDIO_ARRIVAL,
+                com.example.data.aura.AuraHubItemKind.NEW_AUDIO_REMINDER -> {
+                  val trackById = allTracks.associateBy { it.id }
+                  val queue = item.trackIds.mapNotNull { trackById[it] }
+                  if (queue.isNotEmpty()) {
+                    auraVm.markNewAudioHubPlayed(item)
+                    playerVm.playQueue(queue, 0, QueueSource.SMART_PLAYLIST)
+                  }
+                }
+                com.example.data.aura.AuraHubItemKind.AUDIO_SUGGESTION -> {
+                  item.suggestion?.let { suggestion ->
+                    auraVm.acceptSuggestion(
+                      suggestion = suggestion,
+                      onOpenArtist = { artistName ->
+                        navigateSingleTop(ArtistDetailRoute(artistName), false)
+                      },
+                    )
+                  }
+                }
+                com.example.data.aura.AuraHubItemKind.VIDEO_PICK -> {
+                  val target = item.videoId?.let { vid -> videos.firstOrNull { it.id == vid && it.isAccessible } }
+                  if (target != null) {
+                    auraVm.recordDomainRecommendationAccepted(item.key, "VIDEO_PICK")
+                    openVideoPlayer(target, videos, false)
+                  }
+                }
+              }
+            },
+            onDismissAuraHubItem = auraVm::dismissHubItem,
+            onAuraHubOpened = auraVm::onHubDropdownOpened,
+            onAuraHubDismissedWithoutAction = auraVm::onHubDropdownDismissedWithoutAction,
             onAcceptAuraVideo = { video ->
-              auraVm.recordDomainRecommendationAccepted("video_pick_${video.id}", "VIDEO_PICK")
+              auraVm.recordDomainRecommendationAccepted("video_rec_${video.id}", "VIDEO_PICK")
               openVideoPlayer(video, videos, false)
             },
             onDismissAuraVideo = { key -> auraVm.dismissSuggestion(key, "VIDEO_PICK") },
@@ -1102,6 +1139,16 @@ fun SonvaApp(
             onStartSleepTimerMinutes = playerVm::startSleepTimerMinutes,
             onSetSleepTimerEndOfTrack = playerVm::setSleepTimerEndOfTrack,
             onCancelSleepTimer = playerVm::cancelSleepTimer,
+            favoriteIds = favoriteIds,
+            onToggleFavoriteById = playerVm::toggleFavoriteById,
+            onPlayNext = playerVm::playNext,
+            onAddToQueue = addTrackToQueue,
+            onGoToArtist = { artistName ->
+              navigateSingleTop(ArtistDetailRoute(artistName), false)
+            },
+            onExcludeTrackFromApp = excludeTrackFromApp,
+            onDeleteTrackFromDevice = deleteTrackFromDevice,
+            onEditTrackMetadata = editTrackMetadata,
           )
         }
 
@@ -1413,6 +1460,9 @@ fun SonvaApp(
             onOpenBackupAbout = {
               navigateSingleTop(SettingsBackupAboutRoute, currentDest?.hasRoute<SettingsBackupAboutRoute>() == true)
             },
+            onOpenAuraPreviewLab = {
+              navigateSingleTop(AuraPreviewLabRoute, currentDest?.hasRoute<AuraPreviewLabRoute>() == true)
+            },
             onBack = { navController.popBackStack() },
           )
         }
@@ -1556,6 +1606,12 @@ fun SonvaApp(
             onSetUserName = { name -> scope.launch { libraryVm.prefs.setUserName(name) } },
           )
         }
+
+        composable<AuraPreviewLabRoute> {
+          AuraPreviewLabScreen(
+            onBack = { navController.popBackStack() },
+          )
+        }
       }
       }
 
@@ -1586,6 +1642,16 @@ fun SonvaApp(
           onStartSleepTimerMinutes = playerVm::startSleepTimerMinutes,
           onSetSleepTimerEndOfTrack = playerVm::setSleepTimerEndOfTrack,
           onCancelSleepTimer = playerVm::cancelSleepTimer,
+          favoriteIds = favoriteIds,
+          onToggleFavoriteById = playerVm::toggleFavoriteById,
+          onPlayNext = playerVm::playNext,
+          onAddToQueue = addTrackToQueue,
+          onGoToArtist = { artistName ->
+            navigateSingleTop(ArtistDetailRoute(artistName), false)
+          },
+          onExcludeTrackFromApp = excludeTrackFromApp,
+          onDeleteTrackFromDevice = deleteTrackFromDevice,
+          onEditTrackMetadata = editTrackMetadata,
         )
       }
 

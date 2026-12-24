@@ -70,6 +70,8 @@ class AuraRepository internal constructor(
   val recentSessionsFlow: Flow<List<AuraSessionEntity>> = db.sessionDao().observeRecent(AuraDatabase.MAX_SESSIONS)
   val recentFeedbackFlow: Flow<List<AuraFeedbackEntity>> = db.feedbackDao().observeRecent(AuraDatabase.MAX_FEEDBACK)
   val habitStatesFlow: Flow<List<AuraHabitStateEntity>> = db.habitStateDao().observeAll(AuraDatabase.MAX_HABIT_STATES)
+  val newAudioDiscoveriesFlow: Flow<List<NewAudioDiscoveryEntity>> =
+    db.newAudioDiscoveryDao().observeAll(AuraDatabase.MAX_NEW_DISCOVERIES)
 
   val statsSnapshotFlow: StateFlow<AuraStatsSnapshot> = combine(
     recentEventsFlow,
@@ -170,6 +172,9 @@ class AuraRepository internal constructor(
           db.eventDao().insert(entity)
           db.eventDao().pruneOldest(AuraDatabase.MAX_EVENTS)
           updateListeningSessionLocked(entity)
+          if (event.pauseOrigin != PauseOrigin.FORCED_EXTERNAL && (isComplete || event.listenedMs >= MIN_PAUSE_RECORD_MS)) {
+            db.newAudioDiscoveryDao().markPlayedByTrackId(event.trackId, event.timestampMs)
+          }
 
           if (event.pauseOrigin != PauseOrigin.FORCED_EXTERNAL && event.artist.isNotBlank()) {
             val delta = when {
@@ -599,6 +604,114 @@ class AuraRepository internal constructor(
     recordSuggestionFeedback(key, kind, AuraFeedbackOutcome.DISMISSED)
   }
 
+  suspend fun recordNewAudioDiscoveries(
+    tracks: List<AudioTrack>,
+    discoveredAtMs: Long = System.currentTimeMillis(),
+    notifiedByEcho: Boolean,
+    isForeground: Boolean,
+  ) {
+    if (tracks.isEmpty()) return
+    val nextEligibleMs = if (isForeground && !notifiedByEcho) {
+      discoveredAtMs
+    } else {
+      discoveredAtMs + AuraHubAssembler.ECHO_TO_AURA_REMINDER_DELAY_MS
+    }
+    val entities = tracks.map { track ->
+      NewAudioDiscoveryEntity(
+        trackKey = "${track.id}:${track.sizeBytes}",
+        trackId = track.id,
+        title = track.displayTitle,
+        artist = track.displayArtist,
+        uri = track.uri,
+        durationMs = track.durationMs,
+        sizeBytes = track.sizeBytes,
+        discoveredAtMs = discoveredAtMs,
+        echoNotifiedAtMs = if (notifiedByEcho) discoveredAtMs else 0L,
+        auraSurfacedAtMs = 0L,
+        status = NewAudioDiscoveryStatus.PENDING,
+        nextEligibleReminderAtMs = nextEligibleMs,
+      )
+    }
+    writeLock.withLock {
+      db.newAudioDiscoveryDao().insertAllIgnore(entities)
+      if (notifiedByEcho) {
+        entities.forEach { entry ->
+          db.newAudioDiscoveryDao().markEchoNotified(
+            trackKey = entry.trackKey,
+            notifiedAtMs = discoveredAtMs,
+            nextEligibleMs = nextEligibleMs,
+          )
+        }
+      }
+      db.newAudioDiscoveryDao().pruneOldest(AuraDatabase.MAX_NEW_DISCOVERIES)
+    }
+  }
+
+  suspend fun hasEchoNotified(trackKey: String): Boolean =
+    db.newAudioDiscoveryDao().findByKey(trackKey)?.let { it.echoNotifiedAtMs > 0L } ?: false
+
+  suspend fun markNewAudioPlayed(trackId: String, nowMs: Long = System.currentTimeMillis()) {
+    if (trackId.isBlank()) return
+    writeLock.withLock {
+      db.newAudioDiscoveryDao().markPlayedByTrackId(trackId, nowMs)
+    }
+  }
+
+  suspend fun markNewAudioSurfaced(trackKeys: List<String>, nowMs: Long = System.currentTimeMillis()) {
+    if (trackKeys.isEmpty()) return
+    writeLock.withLock {
+      db.newAudioDiscoveryDao().markSurfacedByAura(trackKeys, nowMs)
+    }
+  }
+
+  suspend fun dismissNewAudioReminder(
+    trackKeys: List<String>,
+    nowMs: Long = System.currentTimeMillis(),
+  ) {
+    if (trackKeys.isEmpty()) return
+    writeLock.withLock {
+      val rows = db.newAudioDiscoveryDao().findByKeys(trackKeys)
+      rows.forEach { row ->
+        if (row.status == NewAudioDiscoveryStatus.PLAYED) return@forEach
+        val nextDismissCount = row.dismissCount + 1
+        val updated = if (nextDismissCount >= AuraHubAssembler.MAX_DISMISSALS_PER_TRACK) {
+          row.copy(
+            dismissCount = nextDismissCount,
+            status = NewAudioDiscoveryStatus.DISMISSED,
+            resolvedAtMs = nowMs,
+          )
+        } else {
+          row.copy(
+            dismissCount = nextDismissCount,
+            status = NewAudioDiscoveryStatus.SNOOZED,
+            nextEligibleReminderAtMs = nowMs + AuraHubAssembler.nextSnoozeDurationMs(nextDismissCount),
+          )
+        }
+        db.newAudioDiscoveryDao().update(updated)
+      }
+    }
+  }
+
+  suspend fun snoozeIgnoredNewAudioReminders(
+    trackKeys: List<String>,
+    nowMs: Long = System.currentTimeMillis(),
+  ) {
+    if (trackKeys.isEmpty()) return
+    writeLock.withLock {
+      val rows = db.newAudioDiscoveryDao().findByKeys(trackKeys)
+      rows.forEach { row ->
+        if (row.status == NewAudioDiscoveryStatus.PENDING && row.reminderCount >= 2) {
+          db.newAudioDiscoveryDao().update(
+            row.copy(
+              status = NewAudioDiscoveryStatus.SNOOZED,
+              nextEligibleReminderAtMs = nowMs + AuraHubAssembler.IGNORED_COOLDOWN_MS,
+            )
+          )
+        }
+      }
+    }
+  }
+
   suspend fun exportBackupData(): AuraBackupData = writeLock.withLock {
     val prefsSnap = prefs.readAuraPreferencesSnapshot()
     val safeEvents = db.eventDao().getRecent(AuraDatabase.MAX_EVENTS).filterNot {
@@ -679,6 +792,7 @@ class AuraRepository internal constructor(
       db.sessionDao().clearAll()
       db.feedbackDao().clearAll()
       db.habitStateDao().clearAll()
+      db.newAudioDiscoveryDao().clearAll()
       prefs.clearAuraPreferences()
     }
   }
@@ -719,6 +833,12 @@ class AuraRepository internal constructor(
 
     @Volatile
     private var INSTANCE: AuraRepository? = null
+
+    internal fun resetForTesting() {
+      synchronized(this) {
+        INSTANCE = null
+      }
+    }
 
     fun getInstance(context: Context): AuraRepository {
       return INSTANCE ?: synchronized(this) {

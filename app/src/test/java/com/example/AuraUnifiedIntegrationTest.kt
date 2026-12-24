@@ -401,7 +401,7 @@ class AuraUnifiedIntegrationTest {
     v1Helper.close()
 
     val migratedRoomDb = Room.databaseBuilder(app, AuraDatabase::class.java, dbFile.absolutePath)
-      .addMigrations(AuraDatabase.MIGRATION_1_2)
+      .addMigrations(AuraDatabase.MIGRATION_1_2, AuraDatabase.MIGRATION_2_3)
       .allowMainThreadQueries()
       .build()
     try {
@@ -419,9 +419,9 @@ class AuraUnifiedIntegrationTest {
       assertEquals(1, preservedSessions.first().tracksCompleted)
 
       migratedRoomDb.openHelper.writableDatabase
-        .query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('aura_feedback', 'aura_habit_states')")
+        .query("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('aura_feedback', 'aura_habit_states', 'new_audio_discoveries')")
         .use { tables ->
-          assertEquals(2, tables.count)
+          assertEquals(3, tables.count)
         }
       assertTrue(migratedRoomDb.feedbackDao().getRecent().isEmpty())
       assertTrue(migratedRoomDb.habitStateDao().getAll().isEmpty())
@@ -632,10 +632,8 @@ class AuraUnifiedIntegrationTest {
           onMiniPlayPause = {},
           onMiniNext = {},
           onMiniPrevious = {},
-          auraHomeInsight = AuraHomeInsight(
-            hasMeaningfulSignal = true,
-            preferredDestination = AuraQuickDestination.RESONANCE,
-            topSuggestion = AuraSuggestion(
+          auraSuggestions = listOf(
+            AuraSuggestion(
               key = "time_mix_EVENING",
               kind = AuraSuggestionKind.CONTEXTUAL_TIME_MIX,
               timeBucket = AuraTimeBucket.EVENING,
@@ -653,16 +651,24 @@ class AuraUnifiedIntegrationTest {
       }
     }
 
-    composeRule.onNodeWithTag("home_aura_banner").assertIsDisplayed()
-    composeRule.onNodeWithTag("videos_aura_strip").assertIsDisplayed()
-    composeRule.onNodeWithTag("videos_aura_rec_v1").performClick()
+    // Unified Aura greeting hub replaces separate home banner and duplicate video strip.
+    assertTrue(composeRule.onAllNodesWithTag("home_aura_banner").fetchSemanticsNodes().isEmpty())
+    assertTrue(composeRule.onAllNodesWithTag("videos_aura_strip").fetchSemanticsNodes().isEmpty())
+    composeRule.onNodeWithTag("aura_hub_indicator").assertIsDisplayed()
+
+    composeRule.onNodeWithTag("aura_hub_indicator").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("aura_hub_dropdown").assertIsDisplayed()
+    composeRule.onNodeWithTag("aura_hub_item_video_rec_v1").performClick()
+    composeRule.waitForIdle()
     assertEquals("v1", acceptedVideo?.id)
 
-    composeRule.onNodeWithTag("home_aura_top_apply_btn").performClick()
+    composeRule.onNodeWithTag("aura_hub_indicator").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("aura_hub_item_time_mix_EVENING").performClick()
+    composeRule.waitForIdle()
     assertEquals("time_mix_EVENING", acceptedSuggestion?.key)
-
-    composeRule.onNodeWithTag("home_aura_shortcut_btn").performClick()
-    assertTrue(eqOpened)
+    assertTrue(!eqOpened)
   }
 
   @Test

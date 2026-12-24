@@ -245,7 +245,7 @@ class AuraP0IntelligenceTest {
             onMiniPlayPause = {},
             onMiniNext = {},
             onMiniPrevious = {},
-            auraHomeInsight = AuraHomeInsight(hasMeaningfulSignal = true, topSuggestion = homeSug),
+            auraSuggestions = listOf(homeSug),
             onDismissAuraSuggestion = viewModel::dismissSuggestion,
           )
           1 -> AuraProfileScreen(
@@ -269,7 +269,9 @@ class AuraP0IntelligenceTest {
     }
 
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("home_aura_top_dismiss_btn").performClick()
+    composeRule.onNodeWithTag("aura_hub_indicator").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("aura_hub_dismiss_artist_focus_fairouz").performClick()
     composeRule.waitForIdle()
 
     screenStep = 1

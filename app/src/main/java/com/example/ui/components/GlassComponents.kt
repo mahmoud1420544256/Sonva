@@ -881,6 +881,7 @@ fun SonvaBrandHeader(
   subtitle: String,
   modifier: Modifier = Modifier,
   greeting: String? = null,
+  greetingContent: (@Composable RowScope.() -> Unit)? = null,
   trailingIcon: ImageVector? = null,
   trailingContentDescription: String? = null,
   trailingTestTag: String? = null,
@@ -917,12 +918,8 @@ fun SonvaBrandHeader(
 
       Spacer(Modifier.width(12.dp))
 
-      Column(modifier = Modifier.weight(1f)) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
+      if (greetingContent != null) {
+        Column(modifier = Modifier.weight(1.12f)) {
           Image(
             painter = painterResource(if (glass.isLight) R.drawable.sonva_b else R.drawable.sonva_w),
             contentDescription = stringResource(R.string.app_name),
@@ -930,29 +927,55 @@ fun SonvaBrandHeader(
             alignment = Alignment.CenterStart,
             modifier = Modifier.height(21.dp),
           )
-          if (!greeting.isNullOrBlank()) {
-            Spacer(Modifier.width(8.dp))
-            Text(
-              text = greeting,
-              style = MaterialTheme.typography.labelLarge,
-              fontWeight = FontWeight.SemiBold,
-              color = glass.textPrimary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier
-                .weight(1f, fill = false)
-                .testTag("header_greeting_text"),
-            )
-          }
+          Spacer(Modifier.height(2.dp))
+          Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
-        Spacer(Modifier.height(2.dp))
-        Text(
-          text = subtitle,
-          style = MaterialTheme.typography.bodySmall,
-          color = accent,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
+        Spacer(Modifier.width(8.dp))
+        greetingContent()
+      } else {
+        Column(modifier = Modifier.weight(1f)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Image(
+              painter = painterResource(if (glass.isLight) R.drawable.sonva_b else R.drawable.sonva_w),
+              contentDescription = stringResource(R.string.app_name),
+              contentScale = ContentScale.Fit,
+              alignment = Alignment.CenterStart,
+              modifier = Modifier.height(21.dp),
+            )
+            if (!greeting.isNullOrBlank()) {
+              Spacer(Modifier.width(8.dp))
+              Text(
+                text = greeting,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = glass.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                  .weight(1f, fill = false)
+                  .testTag("header_greeting_text"),
+              )
+            }
+          }
+          Spacer(Modifier.height(2.dp))
+          Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
       }
 
       if (extraTrailingContent != null) {

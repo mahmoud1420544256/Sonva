@@ -44,9 +44,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp as lerpDp
+import com.example.data.model.AudioTrack
 import com.example.data.model.PlaybackSnapshot
 import com.example.data.model.PlaylistSummary
 import com.example.data.model.SonvaThemeMode
+import com.example.data.model.TrackMetadataEditRequest
 import com.example.ui.screens.MusicPlayerScreen
 import com.example.ui.theme.LocalSonvaGlass
 import com.example.ui.viewmodel.LyricsUiState
@@ -326,6 +328,14 @@ fun SonvaMorphPlayerOverlay(
   onSetSleepTimerEndOfTrack: (Boolean) -> Unit,
   onCancelSleepTimer: () -> Unit,
   lyricsAvailableIds: Set<String> = emptySet(),
+  favoriteIds: Set<String> = emptySet(),
+  onToggleFavoriteById: ((String) -> Unit)? = null,
+  onPlayNext: ((AudioTrack) -> Unit)? = null,
+  onAddToQueue: ((AudioTrack) -> Unit)? = null,
+  onGoToArtist: ((String) -> Unit)? = null,
+  onExcludeTrackFromApp: ((AudioTrack) -> Unit)? = null,
+  onDeleteTrackFromDevice: ((AudioTrack) -> Unit)? = null,
+  onEditTrackMetadata: ((TrackMetadataEditRequest) -> Unit)? = null,
 ) {
   if (!morphState.isActive) return
 
@@ -511,6 +521,19 @@ fun SonvaMorphPlayerOverlay(
           onMorphDragEnd = { morphState.onDragEnd() },
           onMorphDragCancel = { morphState.onDragCancel() },
           onArtworkBoundsChanged = { rect -> morphState.updateFullArtBounds(rect) },
+          favoriteIds = favoriteIds,
+          onToggleFavoriteById = onToggleFavoriteById,
+          onPlayNext = onPlayNext,
+          onAddToQueue = onAddToQueue,
+          onGoToArtist = onGoToArtist?.let { cb ->
+            { artistName ->
+              morphState.handoffToRoute()
+              cb(artistName)
+            }
+          },
+          onExcludeTrackFromApp = onExcludeTrackFromApp,
+          onDeleteTrackFromDevice = onDeleteTrackFromDevice,
+          onEditTrackMetadata = onEditTrackMetadata,
         )
       }
     }

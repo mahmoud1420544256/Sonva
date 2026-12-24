@@ -25,16 +25,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,7 +47,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.aura.AuraHomeInsight
-import com.example.data.aura.AuraQuickDestination
+import com.example.data.aura.AuraHubItem
+import com.example.data.aura.AuraHubItemKind
 import com.example.data.aura.AuraSuggestion
 import com.example.data.aura.AuraVideoRecommendation
 import com.example.data.model.AmbiguousVideoMatch
@@ -160,6 +155,11 @@ fun HomeScreen(
   lyricsAvailableIds: Set<String> = emptySet(),
   auraHomeInsight: AuraHomeInsight? = null,
   auraVideoRecommendations: List<AuraVideoRecommendation> = emptyList(),
+  auraHubItems: List<AuraHubItem> = emptyList(),
+  onAcceptAuraHubItem: ((AuraHubItem) -> Unit)? = null,
+  onDismissAuraHubItem: ((AuraHubItem) -> Unit)? = null,
+  onAuraHubOpened: (List<AuraHubItem>) -> Unit = {},
+  onAuraHubDismissedWithoutAction: (List<AuraHubItem>) -> Unit = {},
   onAcceptAuraVideo: (VideoItem) -> Unit = onOpenVideo,
   onDismissAuraVideo: (String) -> Unit = {},
   onTabVisited: (Int) -> Unit = {},
@@ -183,6 +183,58 @@ fun HomeScreen(
     null
   }
 
+  val effectiveHubItems = if (auraHubItems.isNotEmpty()) {
+    auraHubItems
+  } else {
+    // Backwards-compatible fallback when HomeScreen is rendered directly with raw suggestions/video picks
+    com.example.data.aura.AuraHubAssembler.assemble(
+      discoveries = emptyList(),
+      suggestions = auraSuggestions,
+      videoRecommendations = auraVideoRecommendations,
+      allTracks = allTracks,
+      visibleVideos = videos,
+    )
+  }
+
+  val handleAcceptHubItem: (AuraHubItem) -> Unit = { item ->
+    if (onAcceptAuraHubItem != null) {
+      onAcceptAuraHubItem(item)
+    } else {
+      when (item.kind) {
+        AuraHubItemKind.NEW_AUDIO_ARRIVAL,
+        AuraHubItemKind.NEW_AUDIO_REMINDER -> {
+          val trackById = allTracks.associateBy { it.id }
+          val queue = item.trackIds.mapNotNull { trackById[it] }
+          if (queue.isNotEmpty()) {
+            onPlayQueue(queue, 0)
+          }
+        }
+        AuraHubItemKind.AUDIO_SUGGESTION -> {
+          item.suggestion?.let(onAcceptAuraSuggestion)
+        }
+        AuraHubItemKind.VIDEO_PICK -> {
+          val target = item.videoId?.let { vid -> videos.firstOrNull { it.id == vid && it.isAccessible } }
+          if (target != null) {
+            onAcceptAuraVideo(target)
+          }
+        }
+      }
+    }
+  }
+
+  val handleDismissHubItem: (AuraHubItem) -> Unit = { item ->
+    if (onDismissAuraHubItem != null) {
+      onDismissAuraHubItem(item)
+    } else {
+      when (item.kind) {
+        AuraHubItemKind.AUDIO_SUGGESTION -> item.suggestion?.let { onDismissAuraSuggestion(it.key, it.kind.name) }
+        AuraHubItemKind.VIDEO_PICK -> onDismissAuraVideo(item.key)
+        AuraHubItemKind.NEW_AUDIO_ARRIVAL,
+        AuraHubItemKind.NEW_AUDIO_REMINDER -> Unit
+      }
+    }
+  }
+
   Column(
     modifier = Modifier
       .fillMaxSize()
@@ -196,6 +248,17 @@ fun HomeScreen(
     SonvaBrandHeader(
       subtitle = strings.yourPersonalPlayer,
       greeting = greetingText,
+      greetingContent = {
+        AuraGreetingHub(
+          greetingText = greetingText,
+          hubItems = effectiveHubItems,
+          onAcceptItem = handleAcceptHubItem,
+          onDismissItem = handleDismissHubItem,
+          onDropdownOpened = onAuraHubOpened,
+          onDropdownDismissedWithoutAction = onAuraHubDismissedWithoutAction,
+          onOpenAuraProfile = onOpenAuraProfile,
+        )
+      },
       trailingIcon = Icons.Rounded.Settings,
       trailingContentDescription = stringResource(R.string.cd_settings),
       trailingTestTag = "settings_button",
@@ -264,121 +327,6 @@ fun HomeScreen(
       }
     }
 
-    if (auraHomeInsight?.hasMeaningfulSignal == true) {
-      val preferred = auraHomeInsight.preferredDestination
-      val topSug = auraHomeInsight.topSuggestion
-      Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = topBarGlassStyle.baseFill,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 14.dp, vertical = 2.dp)
-          .testTag("home_aura_banner"),
-      ) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpenAuraProfile)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.AutoAwesome,
-            contentDescription = strings.auraHomeBannerTitle,
-            tint = accent,
-            modifier = Modifier.size(18.dp),
-          )
-          Column(modifier = Modifier.weight(1f)) {
-            Text(
-              text = strings.auraHomeBannerTitle,
-              style = MaterialTheme.typography.labelLarge,
-              fontWeight = FontWeight.Bold,
-              color = glass.textPrimary,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-            if (preferred != null) {
-              val destLabel = when (preferred) {
-                AuraQuickDestination.VIDEOS -> strings.videos
-                AuraQuickDestination.SONGS -> strings.allTracks
-                AuraQuickDestination.ARTISTS -> strings.artists
-                AuraQuickDestination.PLAYLISTS -> strings.playlists
-                AuraQuickDestination.RESONANCE -> strings.equalizer
-              }
-              Text(
-                text = String.format(strings.auraHomeShortcutPrefix, destLabel),
-                style = MaterialTheme.typography.bodySmall,
-                color = glass.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
-          if (preferred != null) {
-            val destShortLabel = when (preferred) {
-              AuraQuickDestination.VIDEOS -> strings.videos
-              AuraQuickDestination.SONGS -> strings.allTracks
-              AuraQuickDestination.ARTISTS -> strings.artists
-              AuraQuickDestination.PLAYLISTS -> strings.playlists
-              AuraQuickDestination.RESONANCE -> "Resonance"
-            }
-            TextButton(
-              onClick = {
-                when (preferred) {
-                  AuraQuickDestination.VIDEOS -> selectedTopTab = 0
-                  AuraQuickDestination.SONGS -> selectedTopTab = 1
-                  AuraQuickDestination.ARTISTS -> selectedTopTab = 2
-                  AuraQuickDestination.PLAYLISTS -> selectedTopTab = 3
-                  AuraQuickDestination.RESONANCE -> onOpenEqualizer()
-                }
-              },
-              modifier = Modifier
-                .heightIn(min = 40.dp)
-                .testTag("home_aura_shortcut_btn"),
-            ) {
-              Text(
-                text = destShortLabel,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = accent,
-                maxLines = 1,
-              )
-            }
-          }
-          if (topSug != null) {
-            IconButton(
-              onClick = { onAcceptAuraSuggestion(topSug) },
-              modifier = Modifier
-                .size(40.dp)
-                .testTag("home_aura_top_apply_btn"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = strings.auraApplyBtn,
-                tint = accent,
-                modifier = Modifier.size(20.dp),
-              )
-            }
-            IconButton(
-              onClick = { onDismissAuraSuggestion(topSug.key, topSug.kind.name) },
-              modifier = Modifier
-                .size(40.dp)
-                .testTag("home_aura_top_dismiss_btn"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = strings.auraDismissBtn,
-                tint = glass.textSecondary,
-                modifier = Modifier.size(16.dp),
-              )
-            }
-          }
-        }
-      }
-    }
-
     // Outer Rounded Glass Frame containing the active tab content
     Surface(
       shape = RoundedCornerShape(28.dp),
@@ -424,7 +372,8 @@ fun HomeScreen(
           onExcludeSelectedVideos = onExcludeSelectedVideos,
           onOpenHiddenVideos = onOpenHiddenVideos,
           onResolveAmbiguousMatch = onResolveAmbiguousVideoMatch,
-          auraVideoRecommendations = auraVideoRecommendations,
+          // Video picks are surfaced exclusively in the unified Home Aura greeting hub to avoid duplicates.
+          auraVideoRecommendations = emptyList(),
           onAcceptAuraVideo = onAcceptAuraVideo,
           onDismissAuraVideo = onDismissAuraVideo,
         )
@@ -472,7 +421,8 @@ fun HomeScreen(
           onPlayAllFromLibrary = onPlayAllFromLibrary,
           onShuffleAllWithSource = onShuffleAllWithSource,
           onAddTracksToPlaylist = onAddTracksToPlaylist,
-          auraSuggestions = auraSuggestions,
+          // Audio suggestions are surfaced exclusively in the unified Home Aura greeting hub to avoid duplicates.
+          auraSuggestions = emptyList(),
           onAcceptAuraSuggestion = onAcceptAuraSuggestion,
           onDismissAuraSuggestion = onDismissAuraSuggestion,
           onOpenAuraProfile = onOpenAuraProfile,

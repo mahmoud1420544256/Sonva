@@ -105,6 +105,33 @@ data class AuraHabitStateEntity(
   val metadata: String = "",
 )
 
+@Entity(
+  tableName = "new_audio_discoveries",
+  indices = [
+    Index(value = ["trackId"]),
+    Index(value = ["status"]),
+    Index(value = ["discoveredAtMs"]),
+  ],
+)
+data class NewAudioDiscoveryEntity(
+  @PrimaryKey val trackKey: String,
+  val trackId: String,
+  val title: String,
+  val artist: String,
+  val uri: String,
+  val durationMs: Long = 0L,
+  val sizeBytes: Long = 0L,
+  val discoveredAtMs: Long,
+  val echoNotifiedAtMs: Long = 0L,
+  val auraSurfacedAtMs: Long = 0L,
+  val lastRemindedAtMs: Long = 0L,
+  val reminderCount: Int = 0,
+  val dismissCount: Int = 0,
+  val status: String = NewAudioDiscoveryStatus.PENDING,
+  val nextEligibleReminderAtMs: Long = 0L,
+  val resolvedAtMs: Long = 0L,
+)
+
 @Dao
 interface AuraEventDao {
   @Query("SELECT * FROM aura_events ORDER BY timestampMs DESC, id DESC LIMIT :limit")
@@ -216,14 +243,96 @@ interface AuraHabitStateDao {
   suspend fun clearAll()
 }
 
+@Dao
+interface NewAudioDiscoveryDao {
+  @Query("SELECT * FROM new_audio_discoveries ORDER BY discoveredAtMs DESC LIMIT :limit")
+  fun observeAll(limit: Int = 200): Flow<List<NewAudioDiscoveryEntity>>
+
+  @Query("SELECT * FROM new_audio_discoveries ORDER BY discoveredAtMs DESC LIMIT :limit")
+  suspend fun getAll(limit: Int = 200): List<NewAudioDiscoveryEntity>
+
+  @Query("SELECT * FROM new_audio_discoveries WHERE trackKey = :trackKey LIMIT 1")
+  suspend fun findByKey(trackKey: String): NewAudioDiscoveryEntity?
+
+  @Query("SELECT * FROM new_audio_discoveries WHERE trackKey IN (:trackKeys)")
+  suspend fun findByKeys(trackKeys: List<String>): List<NewAudioDiscoveryEntity>
+
+  @Query("SELECT * FROM new_audio_discoveries WHERE trackId = :trackId")
+  suspend fun findByTrackId(trackId: String): List<NewAudioDiscoveryEntity>
+
+  @Insert(onConflict = OnConflictStrategy.IGNORE)
+  suspend fun insertAllIgnore(items: List<NewAudioDiscoveryEntity>)
+
+  @Update
+  suspend fun update(item: NewAudioDiscoveryEntity)
+
+  @Query(
+    """
+    UPDATE new_audio_discoveries
+    SET status = :playedStatus, resolvedAtMs = :nowMs
+    WHERE trackId = :trackId AND status != :playedStatus
+    """
+  )
+  suspend fun markPlayedByTrackId(
+    trackId: String,
+    nowMs: Long,
+    playedStatus: String = NewAudioDiscoveryStatus.PLAYED,
+  ): Int
+
+  @Query(
+    """
+    UPDATE new_audio_discoveries
+    SET echoNotifiedAtMs = :notifiedAtMs, nextEligibleReminderAtMs = :nextEligibleMs
+    WHERE trackKey = :trackKey AND echoNotifiedAtMs = 0
+    """
+  )
+  suspend fun markEchoNotified(
+    trackKey: String,
+    notifiedAtMs: Long,
+    nextEligibleMs: Long,
+  )
+
+  @Query(
+    """
+    UPDATE new_audio_discoveries
+    SET auraSurfacedAtMs = CASE WHEN auraSurfacedAtMs = 0 THEN :nowMs ELSE auraSurfacedAtMs END,
+        lastRemindedAtMs = :nowMs,
+        reminderCount = reminderCount + 1
+    WHERE trackKey IN (:trackKeys) AND status = :pendingStatus
+    """
+  )
+  suspend fun markSurfacedByAura(
+    trackKeys: List<String>,
+    nowMs: Long,
+    pendingStatus: String = NewAudioDiscoveryStatus.PENDING,
+  )
+
+  @Query(
+    """
+    DELETE FROM new_audio_discoveries WHERE trackKey NOT IN (
+      SELECT trackKey FROM new_audio_discoveries
+      ORDER BY
+        CASE WHEN status IN ('PLAYED', 'DISMISSED') THEN 1 ELSE 0 END ASC,
+        discoveredAtMs DESC
+      LIMIT :maxRows
+    )
+    """
+  )
+  suspend fun pruneOldest(maxRows: Int)
+
+  @Query("DELETE FROM new_audio_discoveries")
+  suspend fun clearAll()
+}
+
 @Database(
   entities = [
     AuraEventEntity::class,
     AuraSessionEntity::class,
     AuraFeedbackEntity::class,
     AuraHabitStateEntity::class,
+    NewAudioDiscoveryEntity::class,
   ],
-  version = 2,
+  version = 3,
   exportSchema = false,
 )
 abstract class AuraDatabase : RoomDatabase() {
@@ -231,6 +340,7 @@ abstract class AuraDatabase : RoomDatabase() {
   abstract fun sessionDao(): AuraSessionDao
   abstract fun feedbackDao(): AuraFeedbackDao
   abstract fun habitStateDao(): AuraHabitStateDao
+  abstract fun newAudioDiscoveryDao(): NewAudioDiscoveryDao
 
   companion object {
     const val DB_NAME = "sonva_aura.db"
@@ -238,6 +348,7 @@ abstract class AuraDatabase : RoomDatabase() {
     const val MAX_SESSIONS = 150
     const val MAX_FEEDBACK = 200
     const val MAX_HABIT_STATES = 250
+    const val MAX_NEW_DISCOVERIES = 200
 
     val MIGRATION_1_2 = object : Migration(1, 2) {
       override fun migrate(db: SupportSQLiteDatabase) {
@@ -273,6 +384,36 @@ abstract class AuraDatabase : RoomDatabase() {
       }
     }
 
+    val MIGRATION_2_3 = object : Migration(2, 3) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+          """
+          CREATE TABLE IF NOT EXISTS `new_audio_discoveries` (
+            `trackKey` TEXT NOT NULL PRIMARY KEY,
+            `trackId` TEXT NOT NULL,
+            `title` TEXT NOT NULL,
+            `artist` TEXT NOT NULL,
+            `uri` TEXT NOT NULL,
+            `durationMs` INTEGER NOT NULL,
+            `sizeBytes` INTEGER NOT NULL,
+            `discoveredAtMs` INTEGER NOT NULL,
+            `echoNotifiedAtMs` INTEGER NOT NULL,
+            `auraSurfacedAtMs` INTEGER NOT NULL,
+            `lastRemindedAtMs` INTEGER NOT NULL,
+            `reminderCount` INTEGER NOT NULL,
+            `dismissCount` INTEGER NOT NULL,
+            `status` TEXT NOT NULL,
+            `nextEligibleReminderAtMs` INTEGER NOT NULL,
+            `resolvedAtMs` INTEGER NOT NULL
+          )
+          """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_new_audio_discoveries_trackId` ON `new_audio_discoveries` (`trackId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_new_audio_discoveries_status` ON `new_audio_discoveries` (`status`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_new_audio_discoveries_discoveredAtMs` ON `new_audio_discoveries` (`discoveredAtMs`)")
+      }
+    }
+
     @Volatile
     private var INSTANCE: AuraDatabase? = null
 
@@ -283,7 +424,7 @@ abstract class AuraDatabase : RoomDatabase() {
           AuraDatabase::class.java,
           DB_NAME,
         )
-          .addMigrations(MIGRATION_1_2)
+          .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
           .build()
           .also { INSTANCE = it }
       }

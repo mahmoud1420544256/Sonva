@@ -64,3 +64,6 @@ data object NotificationsSettingsRoute
 
 @Serializable
 data object AuraRoute
+
+@Serializable
+data object AuraPreviewLabRoute

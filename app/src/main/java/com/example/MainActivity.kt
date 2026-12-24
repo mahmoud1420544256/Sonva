@@ -12,6 +12,7 @@ import com.example.playback.ExternalAudioResolver
 import com.example.playback.ExternalVideoResolver
 import com.example.playback.MediaEngineHolder
 import com.example.playback.NewAudioNotificationHelper
+import com.example.playback.SonvaAppStateTracker
 import com.example.playback.events.SonvaDomainEvent
 import com.example.playback.events.SonvaEventBus
 import com.example.ui.SonvaApp
@@ -44,6 +45,16 @@ class MainActivity : ComponentActivity() {
     setContent {
       SonvaApp()
     }
+  }
+
+  override fun onStart() {
+    super.onStart()
+    SonvaAppStateTracker.onActivityStarted()
+  }
+
+  override fun onStop() {
+    SonvaAppStateTracker.onActivityStopped()
+    super.onStop()
   }
 
   override fun onNewIntent(intent: Intent) {

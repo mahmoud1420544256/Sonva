@@ -9,6 +9,9 @@ import com.example.data.aura.AuraEventEntity
 import com.example.data.aura.AuraFeedbackEntity
 import com.example.data.aura.AuraFeedbackOutcome
 import com.example.data.aura.AuraHabitStateEntity
+import com.example.data.aura.AuraHubAssembler
+import com.example.data.aura.AuraHubItem
+import com.example.data.aura.AuraHubItemKind
 import com.example.data.aura.AuraPreferenceEngine
 import com.example.data.aura.AuraRepository
 import com.example.data.aura.AuraSessionEntity
@@ -17,6 +20,7 @@ import com.example.data.aura.AuraStatsSnapshot
 import com.example.data.aura.AuraSuggestion
 import com.example.data.aura.AuraSuggestionKind
 import com.example.data.aura.AuraUnifiedInsights
+import com.example.data.aura.NewAudioDiscoveryEntity
 import com.example.data.model.AudioTrack
 import com.example.data.model.CanvasSettings
 import com.example.data.model.QueueSource
@@ -249,6 +253,41 @@ class SonvaAuraViewModel internal constructor(
     .flowOn(Dispatchers.Default)
     .stateIn(viewModelScope, SharingStarted.Eagerly, AuraUnifiedInsights())
 
+  val newAudioDiscoveries: StateFlow<List<NewAudioDiscoveryEntity>> =
+    auraRepo.newAudioDiscoveriesFlow
+      .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+  val hubItems: StateFlow<List<AuraHubItem>> = combine(
+    newAudioDiscoveries,
+    suggestions,
+    unifiedInsights,
+    _libraryTracks,
+    _domainContext,
+    learningEnabled,
+  ) { values ->
+    @Suppress("UNCHECKED_CAST")
+    val discoveries = values[0] as List<NewAudioDiscoveryEntity>
+    @Suppress("UNCHECKED_CAST")
+    val curSuggestions = values[1] as List<AuraSuggestion>
+    val insights = values[2] as AuraUnifiedInsights
+    @Suppress("UNCHECKED_CAST")
+    val tracks = values[3] as List<AudioTrack>
+    val domCtx = values[4] as AuraDomainContext
+    val enabled = values[5] as Boolean
+
+    AuraHubAssembler.assemble(
+      discoveries = discoveries,
+      suggestions = curSuggestions,
+      videoRecommendations = insights.videoRecommendations,
+      allTracks = tracks,
+      visibleVideos = domCtx.visibleVideos,
+      hiddenVideoIds = domCtx.hiddenVideoIds,
+      learningEnabled = enabled,
+    )
+  }
+    .flowOn(Dispatchers.Default)
+    .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
   private val _lastFeedbackKey = MutableStateFlow<String?>(null)
   val lastFeedbackKey: StateFlow<String?> = _lastFeedbackKey.asStateFlow()
 
@@ -443,6 +482,79 @@ class SonvaAuraViewModel internal constructor(
       auraRepo.recordSuggestionFeedback(
         suggestionKey = key,
         kind = kind,
+        outcome = AuraFeedbackOutcome.ACCEPTED,
+      )
+    }
+  }
+
+  /**
+   * Records that the user opened the Home Aura hub dropdown so new-audio reminder surfacing
+   * counts are updated accurately without spamming.
+   */
+  fun onHubDropdownOpened(items: List<AuraHubItem>) {
+    val keys = items
+      .filter { it.kind == AuraHubItemKind.NEW_AUDIO_ARRIVAL || it.kind == AuraHubItemKind.NEW_AUDIO_REMINDER }
+      .flatMap { it.discoveryKeys }
+      .distinct()
+    if (keys.isNotEmpty()) {
+      viewModelScope.launch {
+        auraRepo.markNewAudioSurfaced(keys)
+      }
+    }
+  }
+
+  /**
+   * Records gentle cooldown when the user closes the dropdown without acting on reminders
+   * that were already shown multiple times.
+   */
+  fun onHubDropdownDismissedWithoutAction(items: List<AuraHubItem>) {
+    val keys = items
+      .filter { it.kind == AuraHubItemKind.NEW_AUDIO_ARRIVAL || it.kind == AuraHubItemKind.NEW_AUDIO_REMINDER }
+      .flatMap { it.discoveryKeys }
+      .distinct()
+    if (keys.isNotEmpty()) {
+      viewModelScope.launch {
+        auraRepo.snoozeIgnoredNewAudioReminders(keys)
+      }
+    }
+  }
+
+  /**
+   * Explicitly dismisses any item from the unified Home Aura hub.
+   */
+  fun dismissHubItem(item: AuraHubItem) {
+    when (item.kind) {
+      AuraHubItemKind.NEW_AUDIO_ARRIVAL,
+      AuraHubItemKind.NEW_AUDIO_REMINDER -> {
+        viewModelScope.launch {
+          auraRepo.dismissNewAudioReminder(item.discoveryKeys)
+          auraRepo.recordSuggestionFeedback(
+            suggestionKey = item.key,
+            kind = item.kind.name,
+            outcome = AuraFeedbackOutcome.DISMISSED,
+          )
+        }
+      }
+      AuraHubItemKind.AUDIO_SUGGESTION -> {
+        val sug = item.suggestion ?: return
+        dismissSuggestion(sug.key, sug.kind.name)
+      }
+      AuraHubItemKind.VIDEO_PICK -> {
+        dismissSuggestion(item.key, "VIDEO_PICK")
+      }
+    }
+  }
+
+  /**
+   * Marks the selected new-audio track(s) as played immediately when launched directly from the hub.
+   */
+  fun markNewAudioHubPlayed(item: AuraHubItem) {
+    val primaryId = item.trackIds.firstOrNull() ?: return
+    viewModelScope.launch {
+      auraRepo.markNewAudioPlayed(primaryId)
+      auraRepo.recordSuggestionFeedback(
+        suggestionKey = item.key,
+        kind = item.kind.name,
         outcome = AuraFeedbackOutcome.ACCEPTED,
       )
     }

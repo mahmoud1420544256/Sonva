@@ -747,6 +747,9 @@ object MediaEngineHolder {
             lastRecordedPlayTrackId = current.id
             scope.launch {
               UserPreferencesRepository.getInstance(ctx).recordTrackPlayed(current.id)
+              runCatching {
+                com.example.data.aura.AuraRepository.getInstance(ctx).markNewAudioPlayed(current.id)
+              }
             }
           }
         } else {
@@ -790,6 +793,9 @@ object MediaEngineHolder {
             lastRecordedPlayTrackId = nextTrack.id
             scope.launch {
               UserPreferencesRepository.getInstance(ctx).recordTrackPlayed(nextTrack.id)
+              runCatching {
+                com.example.data.aura.AuraRepository.getInstance(ctx).markNewAudioPlayed(nextTrack.id)
+              }
             }
           }
         }

@@ -117,14 +117,17 @@ import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import com.example.R
 import com.example.data.lyrics.LyricsParser
+import com.example.data.model.AudioTrack
 import com.example.data.model.PlaybackSnapshot
 import com.example.data.model.PlaylistSummary
 import com.example.data.model.SonvaThemeMode
+import com.example.data.model.TrackMetadataEditRequest
 import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.AlbumArtBackdropReflection
 import com.example.ui.components.AlbumArtImage
+import com.example.ui.components.DeleteSongChoiceDialog
+import com.example.ui.components.SongActionsBottomSheet
 import com.example.ui.components.SonvaConcavePlayPauseButton
-import com.example.ui.components.SonvaLrcBadge
 import com.example.ui.components.SonvaRadiantSeekThumb
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.hasLyricsForTrack
@@ -229,6 +232,14 @@ fun MusicPlayerScreen(
   onMorphDragCancel: () -> Unit = {},
   onArtworkBoundsChanged: ((Rect) -> Unit)? = null,
   lyricsAvailableIds: Set<String> = emptySet(),
+  favoriteIds: Set<String> = emptySet(),
+  onToggleFavoriteById: ((String) -> Unit)? = null,
+  onPlayNext: ((AudioTrack) -> Unit)? = null,
+  onAddToQueue: ((AudioTrack) -> Unit)? = null,
+  onGoToArtist: ((String) -> Unit)? = null,
+  onExcludeTrackFromApp: ((AudioTrack) -> Unit)? = null,
+  onDeleteTrackFromDevice: ((AudioTrack) -> Unit)? = null,
+  onEditTrackMetadata: ((TrackMetadataEditRequest) -> Unit)? = null,
 ) {
   val track = playbackState.currentTrack
   val strings = LocalSonvaStrings.current
@@ -240,6 +251,114 @@ fun MusicPlayerScreen(
   var showQueueSheet by remember { mutableStateOf(false) }
   var showAddToPlaylist by remember { mutableStateOf(false) }
   var showOptionsSheet by remember { mutableStateOf(false) }
+  var queueActionTrack by remember { mutableStateOf<AudioTrack?>(null) }
+  var queueAddPlaylistTrack by remember { mutableStateOf<AudioTrack?>(null) }
+  var queueDeleteDialogTrack by remember { mutableStateOf<AudioTrack?>(null) }
+
+  queueActionTrack?.let { rawSelected ->
+    val selected = playbackState.queue.firstOrNull { it.id == rawSelected.id } ?: rawSelected
+    val isSelectedFavorite = if (selected.id == track?.id) {
+      playbackState.isFavorite
+    } else {
+      favoriteIds.contains(selected.id)
+    }
+    SongActionsBottomSheet(
+      track = selected,
+      isFavorite = isSelectedFavorite,
+      onDismiss = { queueActionTrack = null },
+      onPlayNow = {
+        val idx = playbackState.queue.indexOfFirst { it.id == selected.id }
+        if (idx >= 0) onJumpToQueueIndex(idx)
+      },
+      onPlayNext = { onPlayNext?.invoke(selected) },
+      onAddToQueue = { onAddToQueue?.invoke(selected) },
+      onToggleFavorite = {
+        if (onToggleFavoriteById != null) {
+          onToggleFavoriteById(selected.id)
+        } else if (selected.id == track?.id) {
+          onToggleFavorite()
+        }
+      },
+      onAddToPlaylist = { queueAddPlaylistTrack = selected },
+      onOpenLyrics = { onOpenLyrics(selected.id) },
+      onOpenEqualizer = onOpenEqualizer,
+      onOpenCutter = { onOpenCutter(selected.id) },
+      onShare = { shareAudioTrack(context, selected, strings.shareFailedMsg) },
+      onGoToArtist = onGoToArtist,
+      onDeleteClick = if (onExcludeTrackFromApp != null || onDeleteTrackFromDevice != null) {
+        { queueDeleteDialogTrack = selected }
+      } else {
+        null
+      },
+      onEditTrackMetadata = onEditTrackMetadata,
+    )
+  }
+
+  queueDeleteDialogTrack?.let { target ->
+    DeleteSongChoiceDialog(
+      track = target,
+      onDismiss = { queueDeleteDialogTrack = null },
+      onDeleteFromApp = onExcludeTrackFromApp?.let { cb ->
+        {
+          queueDeleteDialogTrack = null
+          cb(target)
+        }
+      },
+      onDeleteFromDevice = onDeleteTrackFromDevice?.let { cb ->
+        {
+          queueDeleteDialogTrack = null
+          cb(target)
+        }
+      },
+    )
+  }
+
+  queueAddPlaylistTrack?.let { target ->
+    val resolvedNames = remember(customPlaylists, customPlaylistNames) {
+      if (customPlaylists.isNotEmpty()) customPlaylists.map { it.name } else customPlaylistNames
+    }
+    val resolvedCounts = remember(customPlaylists) {
+      customPlaylists.associate { it.name to it.tracks.size }
+    }
+    val alreadyInPlaylists = remember(customPlaylists, target.id) {
+      customPlaylists
+        .filter { pl -> pl.tracks.any { it.id == target.id } }
+        .map { it.name }
+        .toSet()
+    }
+    val isTargetFavorite = if (target.id == track?.id) {
+      playbackState.isFavorite
+    } else {
+      favoriteIds.contains(target.id)
+    }
+    AddToPlaylistDialog(
+      playlistNames = resolvedNames,
+      playlistCounts = resolvedCounts,
+      includeFavorites = true,
+      isFavorite = isTargetFavorite,
+      favoritesCount = favoriteCount,
+      onSelectFavorites = {
+        if (!isTargetFavorite) {
+          if (onToggleFavoriteById != null) {
+            onToggleFavoriteById(target.id)
+          } else if (target.id == track?.id) {
+            onToggleFavorite()
+          }
+        }
+      },
+      alreadyInPlaylists = alreadyInPlaylists,
+      onDismiss = { queueAddPlaylistTrack = null },
+      onSelectPlaylist = { pl -> onAddTrackToPlaylist(pl, target.id) },
+      onCreateNewPlaylist = { name ->
+        if (onCreatePlaylistWithTrack != null) {
+          onCreatePlaylistWithTrack(name, target.id)
+        } else {
+          onCreatePlaylist(name)
+          onAddTrackToPlaylist(name, target.id)
+        }
+      },
+    )
+  }
 
   if (track != null && showAddToPlaylist) {
     val resolvedNames = remember(customPlaylists, customPlaylistNames) {
@@ -500,72 +619,22 @@ fun MusicPlayerScreen(
         ) {
           itemsIndexed(playbackState.queue) { idx, qTrack ->
             val isCur = idx == playbackState.currentIndex
-            Surface(
-              shape = RoundedCornerShape(16.dp),
-              color = if (isCur) accent.copy(alpha = 0.14f) else Color.Transparent,
-              border = BorderStroke(
-                width = if (isCur) 1.dp else 0.75.dp,
-                color = if (isCur) accent else palette.border.copy(alpha = 0.24f),
-              ),
-              tonalElevation = 0.dp,
-              shadowElevation = 0.dp,
+            TrackRowCard(
+              track = qTrack,
+              isCurrent = isCur,
+              isPlaying = playbackState.playing,
+              hasLyrics = lyricsAvailableIds.hasLyricsForTrack(qTrack.id),
+              cardTestTag = "queue_item_$idx",
+              lrcBadgeTestTag = "queue_lrc_badge_${qTrack.id}",
               onClick = {
                 onJumpToQueueIndex(idx)
                 showQueueSheet = false
               },
-              modifier = Modifier
-                .fillMaxWidth()
-                .testTag("queue_item_$idx"),
-            ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                AlbumArtImage(artUri = qTrack.albumArtUri, size = 48.dp, cornerRadius = 12.dp)
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(
-                    text = qTrack.displayTitle,
-                    style = MaterialTheme.typography.titleSmall.copy(textDirection = TextDirection.Content),
-                    fontWeight = if (isCur) FontWeight.Bold else FontWeight.SemiBold,
-                    color = if (isCur) accent else palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                  Spacer(Modifier.height(2.dp))
-                  val qHasLyrics = lyricsAvailableIds.hasLyricsForTrack(qTrack.id)
-                  Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                      text = qTrack.displayArtist,
-                      style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
-                      color = palette.textSecondary,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                      modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (qHasLyrics) {
-                      Spacer(Modifier.width(6.dp))
-                      SonvaLrcBadge(modifier = Modifier.testTag("queue_lrc_badge_${qTrack.id}"))
-                    }
-                  }
-                }
-                Spacer(Modifier.width(8.dp))
-                if (isCur) {
-                  Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = strings.nowPlaying,
-                    tint = accent,
-                    modifier = Modifier.size(20.dp),
-                  )
-                } else {
-                  Text(
-                    text = formatDurationMs(qTrack.durationMs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textMuted,
-                  )
-                }
-              }
-            }
+              onMoreClick = {
+                showQueueSheet = false
+                queueActionTrack = qTrack
+              },
+            )
           }
         }
       }
@@ -1253,7 +1322,7 @@ fun MusicPlayerScreen(
                   .fillMaxSize()
                   .padding(end = 18.dp),
                 contentPadding = PaddingValues(vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
               ) {
                 itemsIndexed(playbackState.queue) { idx, qTrack ->
                   val isCur = idx == playbackState.currentIndex
@@ -1262,49 +1331,17 @@ fun MusicPlayerScreen(
                     1 -> 5.dp
                     else -> 10.dp
                   }
-                  Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isCur) accent.copy(alpha = 0.14f) else Color.Transparent,
-                    border = BorderStroke(
-                      if (isCur) 1.dp else 0.75.dp,
-                      if (isCur) accent else palette.border.copy(alpha = 0.28f),
-                    ),
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
+                  TrackRowCard(
+                    track = qTrack,
+                    isCurrent = isCur,
+                    isPlaying = playbackState.playing,
+                    hasLyrics = lyricsAvailableIds.hasLyricsForTrack(qTrack.id),
+                    cardTestTag = "queue_item_$idx",
+                    lrcBadgeTestTag = "queue_lrc_badge_${qTrack.id}",
                     onClick = { onJumpToQueueIndex(idx) },
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .padding(end = curveEndIndent)
-                      .testTag("queue_item_$idx"),
-                  ) {
-                    Row(
-                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                      verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                      AlbumArtImage(
-                        artUri = qTrack.albumArtUri,
-                        size = 38.dp,
-                        cornerRadius = 8.dp,
-                      )
-                      Spacer(Modifier.width(10.dp))
-                      Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                          text = qTrack.displayTitle,
-                          style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Content),
-                          fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
-                          color = if (isCur) accent else palette.textPrimary,
-                          maxLines = 1,
-                          overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                          text = formatDurationMs(qTrack.durationMs),
-                          style = MaterialTheme.typography.labelSmall,
-                          color = palette.textMuted,
-                        )
-                      }
-                    }
-                  }
+                    onMoreClick = { queueActionTrack = qTrack },
+                    modifier = Modifier.padding(end = curveEndIndent),
+                  )
                 }
               }
 

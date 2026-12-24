@@ -103,6 +103,7 @@ fun SettingsScreen(
   onOpenPrivacySecurity: () -> Unit,
   onOpenBackupAbout: () -> Unit,
   onBack: () -> Unit,
+  onOpenAuraPreviewLab: (() -> Unit)? = null,
 ) {
   val strings = LocalSonvaStrings.current
   val glass = LocalSonvaGlass.current
@@ -313,6 +314,28 @@ fun SettingsScreen(
                   )
                 },
               )
+
+              if (onOpenAuraPreviewLab != null) {
+                // TEMPORARY: Remove after explicit user approval of Aura animation.
+                SettingsHubEntryCard(
+                  icon = Icons.Rounded.AutoAwesome,
+                  title = "Aura Preview Lab",
+                  subtitle = if (strings.isArabic) "شاشة اختبار مؤقتة لحركة Aura" else "Temporary Aura animation preview screen",
+                  palette = palette,
+                  accent = SonvaAuraViolet,
+                  borderBrushOverride = palette.auraBorderBrush,
+                  overlayBrushOverride = palette.auraSheenBrush,
+                  testTag = "settings_entry_aura_preview_lab",
+                  onClick = onOpenAuraPreviewLab,
+                  badgeContent = {
+                    SonvaSettingsMiniPill(
+                      text = if (strings.isArabic) "مؤقت" else "TEMP",
+                      palette = palette,
+                      tint = SonvaAuraVioletSoft,
+                    )
+                  },
+                )
+              }
 
               // 6. Notifications
               SettingsHubEntryCard(

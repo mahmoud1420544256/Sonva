@@ -174,7 +174,55 @@ object NewAudioNotificationHelper {
       }
     }
 
-    if (newTracks.isEmpty() || !settings.enabled || !hasPostNotificationPermission(appCtx)) {
+    if (newTracks.isEmpty()) {
+      return
+    }
+
+    val auraRepo = runCatching { com.example.data.aura.AuraRepository.getInstance(appCtx) }.getOrNull()
+    val nowMs = System.currentTimeMillis()
+    val isForeground = SonvaAppStateTracker.isForeground
+
+    // Deduplicate against unified discovery table so Echo never notifies twice for the same track.
+    val unnotifiedTracks = if (auraRepo != null) {
+      newTracks.filterNot { track ->
+        runCatching { auraRepo.hasEchoNotified(trackKey(track)) }.getOrDefault(false)
+      }
+    } else {
+      newTracks
+    }
+
+    if (isForeground) {
+      // SONVA is visible in Foreground: Aura owns surfacing new tracks & reminders in Home hub.
+      // Echo deliberately suppresses system notification to prevent duplicate alerts.
+      auraRepo?.let { repo ->
+        runCatching {
+          repo.recordNewAudioDiscoveries(
+            tracks = newTracks,
+            discoveredAtMs = nowMs,
+            notifiedByEcho = false,
+            isForeground = true,
+          )
+        }
+      }
+      return
+    }
+
+    val canPostSystemNotification = unnotifiedTracks.isNotEmpty() &&
+      settings.enabled &&
+      hasPostNotificationPermission(appCtx)
+
+    if (!canPostSystemNotification) {
+      // Persist for Aura delayed reminder even if system notification was disabled or denied.
+      auraRepo?.let { repo ->
+        runCatching {
+          repo.recordNewAudioDiscoveries(
+            tracks = newTracks,
+            discoveredAtMs = nowMs,
+            notifiedByEcho = false,
+            isForeground = false,
+          )
+        }
+      }
       return
     }
 
@@ -183,12 +231,23 @@ object NewAudioNotificationHelper {
 
     showNotification(
       context = appCtx,
-      newTracks = newTracks,
+      newTracks = unnotifiedTracks,
       soundEnabled = effectiveSoundEnabled,
       toneKey = settings.toneKey,
       language = language,
       auraLearningEnabled = auraEnabled,
     )
+
+    auraRepo?.let { repo ->
+      runCatching {
+        repo.recordNewAudioDiscoveries(
+          tracks = unnotifiedTracks,
+          discoveredAtMs = nowMs,
+          notifiedByEcho = true,
+          isForeground = false,
+        )
+      }
+    }
   }
 
   fun previewTone(context: Context, toneKey: String): MediaPlayer? {

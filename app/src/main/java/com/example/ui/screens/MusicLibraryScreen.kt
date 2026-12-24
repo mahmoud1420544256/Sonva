@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -1294,6 +1295,9 @@ fun TrackRowCard(
   isDragged: Boolean = false,
   moreButtonModifier: Modifier = Modifier,
   hasLyrics: Boolean = false,
+  cardTestTag: String = "track_card_${track.id}",
+  lrcBadgeTestTag: String = "track_lrc_badge_${track.id}",
+  extraTrailingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
   val strings = LocalSonvaStrings.current
   val glass = LocalSonvaGlass.current
@@ -1310,7 +1314,7 @@ fun TrackRowCard(
     },
     modifier = modifier
       .fillMaxWidth()
-      .testTag("track_card_${track.id}"),
+      .testTag(cardTestTag),
   ) {
     Row(
       modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1367,10 +1371,12 @@ fun TrackRowCard(
           )
           if (hasLyrics) {
             Spacer(Modifier.width(6.dp))
-            SonvaLrcBadge(modifier = Modifier.testTag("track_lrc_badge_${track.id}"))
+            SonvaLrcBadge(modifier = Modifier.testTag(lrcBadgeTestTag))
           }
         }
       }
+
+      extraTrailingContent?.invoke(this)
 
       IconButton(
         onClick = onMoreClick,

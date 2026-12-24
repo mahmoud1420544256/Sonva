@@ -5,7 +5,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,8 +17,6 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
@@ -40,10 +37,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
@@ -64,7 +59,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -82,7 +76,6 @@ import com.example.ui.components.AlbumArtImage
 import com.example.ui.components.DeleteSongChoiceDialog
 import com.example.ui.components.MiniPlayer
 import com.example.ui.components.SongActionsBottomSheet
-import com.example.ui.components.SonvaLrcBadge
 import com.example.ui.components.SonvaPlayShuffleButtons
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.hasLyricsForTrack
@@ -578,15 +571,32 @@ private fun CollectionDetailContent(
           }
         } else {
           itemsIndexed(tracks, key = { _, t -> t.id }) { index, track ->
-            DetailTrackRow(
+            TrackRowCard(
               track = track,
               isCurrent = track.id == playbackState.currentTrackId,
               isPlaying = playbackState.playing,
-              showRemove = showRemoveTrack,
               hasLyrics = lyricsAvailableIds.hasLyricsForTrack(track.id),
               onClick = { onPlayQueue(tracks, index) },
               onMoreClick = { actionTrack = track },
-              onRemoveClick = { onRemoveFromPlaylist(track.id) },
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+              extraTrailingContent = if (showRemoveTrack) {
+                {
+                  IconButton(
+                    onClick = { onRemoveFromPlaylist(track.id) },
+                    modifier = Modifier
+                      .size(48.dp)
+                      .testTag("remove_from_playlist_${track.id}"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.DeleteOutline,
+                      contentDescription = strings.delete,
+                      tint = glass.textSecondary,
+                    )
+                  }
+                }
+              } else {
+                null
+              },
             )
           }
         }
@@ -610,114 +620,3 @@ private fun CollectionDetailContent(
   }
 }
 
-@Composable
-private fun DetailTrackRow(
-  track: AudioTrack,
-  isCurrent: Boolean,
-  isPlaying: Boolean,
-  showRemove: Boolean,
-  onClick: () -> Unit,
-  onMoreClick: () -> Unit,
-  onRemoveClick: () -> Unit,
-  hasLyrics: Boolean = false,
-) {
-  val strings = LocalSonvaStrings.current
-  val glass = LocalSonvaGlass.current
-  val accent = MaterialTheme.colorScheme.primary
-
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .padding(horizontal = 8.dp, vertical = 2.dp)
-      .clip(RoundedCornerShape(14.dp))
-      .background(if (isCurrent) accent.copy(alpha = 0.14f) else Color.Transparent)
-      .clickable(onClick = onClick)
-      .heightIn(min = 64.dp)
-      .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
-      .testTag("track_card_${track.id}"),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Box(contentAlignment = Alignment.Center) {
-      AlbumArtImage(artUri = track.albumArtUri, size = 48.dp, cornerRadius = 10.dp)
-      if (isCurrent) {
-        Box(
-          modifier = Modifier
-            .size(22.dp)
-            .clip(CircleShape)
-            .background(accent.copy(alpha = 0.90f)),
-          contentAlignment = Alignment.Center,
-        ) {
-          Icon(
-            imageVector = if (isPlaying) Icons.Rounded.GraphicEq else Icons.Rounded.MusicNote,
-            contentDescription = null,
-            tint = Color.White,
-            modifier = Modifier.size(14.dp),
-          )
-        }
-      }
-    }
-
-    Spacer(Modifier.width(14.dp))
-
-    Column(modifier = Modifier.weight(1f)) {
-      Text(
-        text = track.displayTitle,
-        style = MaterialTheme.typography.titleSmall.copy(textDirection = TextDirection.Content),
-        fontWeight = FontWeight.SemiBold,
-        color = if (isCurrent) accent else glass.textPrimary,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Spacer(Modifier.height(3.dp))
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-          text = track.displayArtist,
-          style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
-          color = glass.textSecondary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.weight(1f, fill = false),
-        )
-        if (hasLyrics) {
-          Spacer(Modifier.width(6.dp))
-          SonvaLrcBadge(modifier = Modifier.testTag("track_lrc_badge_${track.id}"))
-        }
-        Text(
-          text = " • ${formatDurationMs(track.durationMs)}",
-          style = MaterialTheme.typography.bodySmall,
-          color = glass.textSecondary,
-          maxLines = 1,
-          softWrap = false,
-        )
-      }
-    }
-
-    if (showRemove) {
-      IconButton(
-        onClick = onRemoveClick,
-        modifier = Modifier
-          .size(48.dp)
-          .testTag("remove_from_playlist_${track.id}"),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.DeleteOutline,
-          contentDescription = strings.delete,
-          tint = glass.textSecondary,
-        )
-      }
-    }
-
-    IconButton(
-      onClick = onMoreClick,
-      modifier = Modifier
-        .size(48.dp)
-        .testTag("track_more_${track.id}"),
-    ) {
-      Icon(
-        imageVector = Icons.Rounded.MoreVert,
-        contentDescription = strings.songOptionsCd,
-        tint = glass.textSecondary,
-      )
-    }
-  }
-}
